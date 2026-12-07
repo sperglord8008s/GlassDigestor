@@ -33,7 +33,8 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner {
                 && !engine.equals("hashes")
                 && !engine.equals("archive")
                 && !engine.equals("recovery")
-                && !engine.equals("recovery-adts"))
+                && !engine.equals("recovery-adts")
+                && !engine.equals("recovery-avc"))
             throw new IllegalArgumentException("Unknown binary worker engine");
         this.context = context.getApplicationContext();
         this.engine = engine;
@@ -55,6 +56,12 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner {
         if (!engine.equals("recovery-adts"))
             throw new IOException("ADTS analysis requires the ADTS worker");
         return request(input, null, offset, length, minimum, stop);
+    }
+
+    String scanAvc(File input, long offset, long length, BooleanSupplier stop) throws Exception {
+        if (!engine.equals("recovery-avc"))
+            throw new IOException("AVC analysis requires the Annex B worker");
+        return request(input, null, offset, length, -1, stop);
     }
 
     @Override

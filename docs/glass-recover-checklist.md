@@ -27,6 +27,8 @@ records the supported scope and validation boundaries.
   reference initialization prefix. Include a physical provenance manifest,
   ordered batch export, explicit per-reference outcomes and exact deduplication.
 - [x] Search selected arbitrary bytes for compatible ADTS frame runs across gaps.
+- [x] Recover exact H.264 Annex B candidates anchored by parameter sets and an
+  IDR slice, retaining range-boundary uncertainty.
 - [x] Reuse PhotoRec/Binwalk carving and gallery/export through Gallerize.
 - [ ] Audit and pin FFmpeg and Untrunc source, component license terms and build flags.
 - [ ] Integrate isolated libav* decode/remux and Untrunc repair.
@@ -42,7 +44,7 @@ records the supported scope and validation boundaries.
 ## Reliability and acceptance
 
 - [x] Validate starter malformed inputs, real missing-moov MP4, separately encoded
-  fragment reference, and ADTS corruption with padded gaps and truncation.
+  fragment reference, and encoded ADTS/AVC with gaps, bad boundaries and truncation.
 - [x] Rerun the existing native NIST CFReDS L0_Video pipeline and score exact exports.
 - [ ] Verify the new worker IPC case in Android CI and test cancellation, storage
   and real provider behavior.

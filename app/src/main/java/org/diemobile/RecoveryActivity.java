@@ -55,7 +55,7 @@ public final class RecoveryActivity extends Activity {
     private boolean busy;
     private int boxLimit = RecoveryProbe.DEFAULT_BOX_LIMIT;
     private int selectedSource;
-    private int boxPage, audioPage, audioScanIndex = -1;
+    private int boxPage, avcPage, audioPage, avcScanIndex = -1, audioScanIndex = -1;
     private int minimumAudioFrames = AdtsScan.DEFAULT_MIN_FRAMES;
     private String status = "";
     private long offset, length;
@@ -140,8 +140,8 @@ public final class RecoveryActivity extends Activity {
                 JSONObject row = damaged.getJSONObject(i);
                 button(row.getString("name"), () -> {
                     selectedSource = index;
-                    boxPage = audioPage = 0;
-                    audioScanIndex = -1;
+                    boxPage = audioPage = avcPage = 0;
+                    audioScanIndex = avcScanIndex = -1;
                     offset = 0;
                     length = owned.get(index) == null ? 0 : Math.min(owned.get(index).size, FileRange.MAX_OPERATION_BYTES);
                     render();
@@ -243,6 +243,25 @@ public final class RecoveryActivity extends Activity {
                     }
                 }
 
+                showAvcRuns(row, input);
+                JSONArray avcHistory = row.optJSONArray("avcScans");
+                if (avcHistory == null || avcHistory.length() < 8) {
+                    note("AVC/Annex B scanning looks for H.264 start codes, parameter sets and IDR slices within the selected byte range. A candidate ending at the range boundary may end inside a NAL unit.");
+                    button("Scan range for H.264 Annex B", () -> {
+                        try {
+                            FileRange range = new FileRange(input.size,
+                                    Long.parseLong(start.getText().toString()),
+                                    Long.parseLong(count.getText().toString()));
+                            range.requireOperationBudget();
+                            offset = range.offset;
+                            length = range.length;
+                            scanAvc(input, range, row);
+                        } catch (Exception error) {
+                            count.setError(error.getMessage());
+                        }
+                    });
+                }
+
             }
             button("Export analysis JSON", () -> prepare(() -> PreparedExport.stream(directory,
                     "glass-recover-analysis.json", "application/json",
@@ -252,6 +271,68 @@ public final class RecoveryActivity extends Activity {
         }
     }
 
+    private void scanAvc(InputSnapshot input, FileRange range, JSONObject row) {
+        start("Scanning range for H.264 Annex B…", () -> {
+            JSONObject result;
+            try (BinaryWorkerClient worker = new BinaryWorkerClient(this, "recovery-avc")) {
+                result = new JSONObject(worker.scanAvc(input.file, range.offset, range.length, () -> stopped));
+            }
+            String saved = recordScan(row, "avcScans", result);
+            return () -> {
+                avcPage = 0;
+                avcScanIndex = -1;
+                status = result.optBoolean("ok") ? "H.264 Annex B scan captured."
+                        : result.optString("error", "H.264 Annex B scan failed.");
+                showCheckpointStatus(saved);
+            };
+        });
+    }
+
+    private void showAvcRuns(JSONObject row, InputSnapshot input) throws Exception {
+        JSONArray history = row.optJSONArray("avcScans");
+        if (history == null || history.length() == 0) return;
+        int selected = avcScanIndex < 0 ? history.length() - 1 : avcScanIndex;
+        JSONObject scan = history.getJSONObject(selected);
+        note("H.264 Annex B scan " + (selected + 1) + " of " + history.length());
+        if (selected > 0) button("Previous H.264 scan", () -> {
+            avcScanIndex = selected - 1;
+            avcPage = 0;
+            render();
+        });
+        if (selected + 1 < history.length()) button("Next H.264 scan", () -> {
+            avcScanIndex = selected + 1;
+            avcPage = 0;
+            render();
+        });
+        JSONArray runs = scan.optJSONArray("runs");
+        if (runs == null) {
+            note(scan.optString("error", "This scan returned no ranges."));
+            return;
+        }
+        note(runs.length() + " H.264 candidates · " + scan.optString("stop")
+                + " at byte " + scan.optLong("stopOffset"));
+        int first = avcPage * 12;
+        for (int i = first; i < Math.min(first + 12, runs.length()); i++) {
+            JSONObject run = runs.getJSONObject(i);
+            long start = run.getLong("offset"), bytes = run.getLong("length");
+            button("Export H.264 bytes at " + start + " · " + run.getLong("idrUnits") + " IDR slices",
+                    () -> prepare(() -> PreparedExport.range(directory, "source-" + (selectedSource + 1)
+                                    + "-avc-" + start + "-" + bytes + ".h264",
+                            input.file, new FileRange(input.size, start, bytes), () -> stopped)));
+        }
+        if (avcPage > 0) button("Previous H.264 candidates", () -> { avcPage--; render(); });
+        if (first + 12 < runs.length()) button("Next H.264 candidates", () -> { avcPage++; render(); });
+    }
+
+    private String recordScan(JSONObject row, String key, JSONObject result) throws Exception {
+        EvidenceRows.check(() -> stopped);
+        JSONArray history = row.optJSONArray(key);
+        if (history == null) history = new JSONArray();
+        history.put(result);
+        row.put(key, history);
+        return saveCheckpoint(report, capturedSources, capturedReferences);
+    }
+
     private void scanAudio(InputSnapshot input, FileRange range, int frames, JSONObject row) {
         start("Scanning range for AAC/ADTS…", () -> {
             JSONObject result;
@@ -259,12 +340,7 @@ public final class RecoveryActivity extends Activity {
                 result = new JSONObject(worker.scanAdts(input.file, range.offset, range.length,
                         frames, () -> stopped));
             }
-            EvidenceRows.check(() -> stopped);
-            JSONArray history = row.optJSONArray("adtsScans");
-            if (history == null) history = new JSONArray();
-            history.put(result);
-            row.put("adtsScans", history);
-            String saved = saveCheckpoint(report, capturedSources, capturedReferences);
+            String saved = recordScan(row, "adtsScans", result);
             return () -> {
                 audioPage = 0;
                 audioScanIndex = -1;
@@ -640,8 +716,8 @@ public final class RecoveryActivity extends Activity {
         report = completed;
         capturedSources = damaged;
         capturedReferences = references;
-        selectedSource = boxPage = audioPage = 0;
-        audioScanIndex = -1;
+        selectedSource = boxPage = audioPage = avcPage = 0;
+        audioScanIndex = avcScanIndex = -1;
         offset = 0;
         length = owned.get(0) == null ? 0 : Math.min(owned.get(0).size, FileRange.MAX_OPERATION_BYTES);
     }

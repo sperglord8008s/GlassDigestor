@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-javac --release 11 -d "$tmp" app/src/main/java/org/diemobile/recovery/*.java tests/RecoveryTest.java tests/FragmentRecoveryTest.java tests/AdtsRecoveryTest.java
+javac --release 11 -d "$tmp" app/src/main/java/org/diemobile/recovery/*.java tests/RecoveryTest.java tests/FragmentRecoveryTest.java tests/AdtsRecoveryTest.java tests/AnnexBRecoveryTest.java
 if command -v ffmpeg >/dev/null && command -v python3 >/dev/null; then
   ffmpeg -v error -f lavfi -i 'color=blue:s=64x64:r=5:d=1' -c:v mpeg4 "$tmp/healthy.mp4"
   python3 - "$tmp/healthy.mp4" "$tmp/broken.mp4" <<'PY'
@@ -60,6 +60,22 @@ PYAUDIO
   cmp "$tmp/original.aac" "$tmp/recovered.aac"
   ffmpeg -v error -xerror -i "$tmp/recovered.aac" -f null -
   echo 'PASS: AAC exact bytes recovered across a gap and complete frames retained before truncation'
+
+  ffmpeg -v error -f lavfi -i 'testsrc2=s=64x64:r=5:d=1' -c:v libx264 -g 30 -f h264 "$tmp/original.h264"
+  python3 - "$tmp" <<'PYVIDEO'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+avc = (root / "original.h264").read_bytes()
+(root / "damaged-video.bin").write_bytes(bytes(65533)+b"\xff" + avc + b"\x00\x00\x00\x01\xff" + avc)
+PYVIDEO
+  java -cp "$tmp" org.diemobile.recovery.AnnexBRecoveryTest "$tmp/original.h264" \
+    "$tmp/damaged-video.bin" "$tmp/recovered.h264"
+  for file in original recovered; do
+    ffmpeg -v error -xerror -f h264 -i "$tmp/$file.h264" -f framemd5 "$tmp/$file.avcframes"
+  done
+  test "$(grep -c '^0,' "$tmp/recovered.avcframes")" -eq 5
+  cmp "$tmp/original.avcframes" "$tmp/recovered.avcframes"
+  echo 'PASS: container-independent AVC recovery preserves all 5 decoded frame hashes'
 
 else
   java -cp "$tmp" org.diemobile.recovery.RecoveryTest

@@ -60,6 +60,7 @@ public final class BinaryWorkerService extends Service {
                                                                     && !engine.equals("archive")
                                                                     && !engine.equals("recovery")
                                                                     && !engine.equals("recovery-adts")
+                                                                    && !engine.equals("recovery-avc")
                                                             ? "Unsupported worker engine"
                                                             : activeToken != null
                                                                     ? "Binary worker is already"
@@ -152,16 +153,26 @@ public final class BinaryWorkerService extends Service {
                                             offset,
                                             length,
                                             member);
-                } else if (engine.equals("recovery") || engine.equals("recovery-adts")) {
+                } else if (engine.equals("recovery") || engine.equals("recovery-adts")
+                        || engine.equals("recovery-avc")) {
                     long deadline = SystemClock.elapsedRealtime() + 25000;
                     try (ParcelFileDescriptor.AutoCloseInputStream reader =
                             new ParcelFileDescriptor.AutoCloseInputStream(
                                     ParcelFileDescriptor.dup(source.getFileDescriptor()))) {
-                        result = engine.equals("recovery")
-                                ? RecoveryProbe.scan(reader.getChannel(), member,
-                                        () -> SystemClock.elapsedRealtime() > deadline)
-                                : RecoveryProbe.adts(reader.getChannel(), offset, length, member,
+                        switch (engine) {
+                            case "recovery-adts":
+                                result = RecoveryProbe.adts(reader.getChannel(), offset, length, member,
                                         () -> SystemClock.elapsedRealtime() > deadline);
+                                break;
+                            case "recovery-avc":
+                                result = RecoveryProbe.avc(reader.getChannel(), offset, length,
+                                        () -> SystemClock.elapsedRealtime() > deadline);
+                                break;
+                            default:
+                                result = RecoveryProbe.scan(reader.getChannel(), member,
+                                        () -> SystemClock.elapsedRealtime() > deadline);
+                                break;
+                        }
                     }
                 } else if (engine.equals("photorec")) {
                     if (!PhotoRecEngine.AVAILABLE)

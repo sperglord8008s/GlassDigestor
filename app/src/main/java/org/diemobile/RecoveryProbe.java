@@ -4,6 +4,7 @@ package org.diemobile;
 import org.diemobile.recovery.IsoBmffScan;
 import org.diemobile.recovery.FragmentLayout;
 import org.diemobile.recovery.AdtsScan;
+import org.diemobile.recovery.AnnexBScan;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -51,5 +52,18 @@ final class RecoveryProbe {
                 .put("stopOffset", report.stopOffset).put("stop", report.stop.name())
                 .put("runLimit", AdtsScan.MAX_RUNS)
                 .put("runs", runs).toString();
+    }
+    static String avc(FileChannel input, long offset, long length, BooleanSupplier cancelled)
+            throws Exception {
+        AnnexBScan.Report report = AnnexBScan.scanAvc(input, offset, length, cancelled);
+        JSONArray runs = new JSONArray();
+        for (AnnexBScan.Run run : report.runs) {
+            runs.put(new JSONObject().put("origin", "exact-source-byte-range")
+                    .put("offset", run.offset).put("length", run.length).put("idrUnits", run.idrUnits)
+                    .put("endsAtScanBoundary", run.endsAtScanBoundary).put("decodeStatus", "unverified"));
+        }
+        return new JSONObject().put("ok", true).put("strategy", "avc-annex-b")
+                .put("offset", offset).put("length", length).put("stopOffset", report.stopOffset)
+                .put("stop", report.stop.name()).put("runs", runs).toString();
     }
 }

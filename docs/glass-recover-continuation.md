@@ -10,14 +10,14 @@ and [capability matrix](glass-recover-capabilities.md) define the remaining work
 - `app/src/main/java/org/diemobile/recovery/` contains Android-independent
   FileChannel-based scan, ranking and derivative-copy implementations.
 - `RecoveryProbe` translates the results to JSON in `BinaryWorkerService`.
-  The activity uses `BinaryWorkerClient` for the two recovery strategies and MPV.
+  The activity uses `BinaryWorkerClient` for recovery strategies and MPV.
 - `RecoveryActivity` owns SAF pickers, read-only private snapshots, analysis and
   manual tools. It uses `PreparedExport` and hands private snapshots to Gallerize.
 - `RecoveryCheckpoint` commits the latest complete report and private SAF handles
   in Android's no-backup directory. No source bytes live in the checkpoint.
   Resume acquires fresh snapshots and validates sizes and SHA-256 before publishing.
   A revoked grant or changed source refuses resumption. ADTS can continue at the
-  prior deadline or run-limit boundary. The active report retains each scan page.
+  prior deadline or run-limit boundary. The active report retains ADTS and AVC scan pages.
 - The runtime lab compiles the production worker sources and checks actual
   descriptor/UID behavior with a truncated mdat fixture.
 
@@ -42,8 +42,8 @@ pipeline. It does not score the new fragment or ADTS engines on NIST.
 Before changing transport, inspect the source and worker workflows and the
 existing [runtime verifier](../runtime-worker/README.md). Main at the branch
 base passed source checks. Its latest API 35 isolated-worker job failed inside
-the emulator-runner step. API 26 passed. Remote job logs were inaccessible
-during inspection, so the API 35 failure cause is unresolved.
+the emulator-runner step because the existing clipboard fixture did not obtain
+window focus. API 26 passed.
 
 ## Next implementation order
 
@@ -75,4 +75,23 @@ The workbench accepts regular SAF document selection. Folder intake, Android
 device verification of process-death recovery, and fully decoded in-app
 quality comparison remain on the checklist. The first branch CI run passed
 the host media gate and stopped the APK build job at the AAPT2 resource
-fixture step. The AAPT2 fixture step passed independently in this workspace.
+fixture step because a dependency download returned HTTP 429. The AAPT2 fixture
+step passed independently in this workspace.
+
+## Native engine investigation
+
+The existing MPV source lock includes FFmpeg
+`094a2f8a2a5e7fa64736e067de224ce28fdf5979`. The existing runtime uses
+`--enable-gpl --enable-version3`. Investigate reusing this exact source for a
+separate libav recovery target with custom AVIO and reviewed protocol flags.
+The already packaged libmpv API supplies metadata rather than packet recovery.
+See [MPV source and runtime notes](../media-engine/README.md).
+
+Inspected the Untrunc fork at `80844ce6412488331c51c1a831cb6ca0ee073dde`.
+The COPYING file contains GPLv2 text; the core and AtomicParsley headers
+sampled explicitly say “either version 2 or its successor”. Check licensing
+and source provenance of every file in the chosen native build before adding
+the engine. Its file layer opens input and output by path and its
+`ff_internal.h` accesses FFmpeg internals tied to specific layout versions.
+Both need review against the descriptor boundary and the chosen FFmpeg pin.
+[Untrunc source](https://github.com/anthwlock/untrunc/tree/80844ce6412488331c51c1a831cb6ca0ee073dde)
