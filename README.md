@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="app/src/main/res/drawable-nodpi/brand_mark.png" width="144" alt="GlassDigestor: a lens over file layers" />
+  <img src="app/src/main/res/drawable-nodpi/detective_mark.webp" width="144" alt="GlassDigestor: a skeptical hand-drawn investigator" />
 </p>
 <h1 align="center">GlassDigestor</h1>
 <p align="center"><strong>Open a file. Explore its contents.</strong><br/>An offline, free and open-source investigation workbench for Android.</p>

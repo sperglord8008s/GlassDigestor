@@ -5,17 +5,24 @@ The name reflects whole-file digestion and transparent evidence. Detect It Easy 
 CDiE remains a credited core engine; GlassDigestor is an independent application.
 The old repository URL redirects to GlassDigestor; the Java namespace and installed Android ID stay unchanged.
 
-The mark combines a hexagonal lens, stacked file layers and one amber evidence
-point. Mint `#59E1CA`, ice `#EAF5FA`, amber `#FFBC66` and dark `#101920` form the
-palette. The mark is a generated original artwork, created with OpenAI image
-generation during this project's development and selected by the maintainer.
-It contains no third-party logo or external font. The supplied image is retained
-unchanged in `app/src/main/res/drawable-nodpi/brand_mark.png`; Android's adaptive
-icon supplies background and safe-area padding at runtime.
+## Launcher mark
 
-The project supplies this artwork under its GPL-3.0-only license. This statement
+The maintainer selected a hand-drawn skeptical investigator with a magnifying
+glass, generated using OpenAI image generation. The launcher uses a 128 × 128
+WebP derivative of the approved illustration, with a separate transparent ink
+silhouette for Android 13+ themed icons. Neither contains a wordmark.
+Android supplies the adaptive mask and background; an 18dp inset keeps the
+principal features near the center. The README uses the same color derivative.
+Launcher appearance on physical handsets and varied launcher masks remains to
+be checked. This change does not change application identity, signing or permissions.
+
+The previous hexagonal lens artwork is retained at
+`app/src/main/res/drawable-nodpi/brand_mark.png` for historical continuity.
+The previous store metadata icon at `fastlane/metadata/android/en-US/images/icon.png`
+is unchanged pending a high-resolution store asset. The mint `#59E1CA`, ice
+`#EAF5FA`, amber `#FFBC66` and dark `#101920` interface palette is unchanged.
+
+Artwork follows the project's existing GPL-3.0-only licensing policy. This
 does not relicense upstream engines, databases or their marks. Keep their own
 notices and attribution. Older tags, exported schema IDs and original license
 notices retain their historical DiE Android names.
-
-The identical original mark is also supplied at `fastlane/metadata/android/en-US/images/icon.png` for store metadata under the same license. No store acceptance is implied.
