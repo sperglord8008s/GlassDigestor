@@ -47,6 +47,16 @@ PYTEST
   test "$(grep -c '^0,' "$tmp/green.frames")" -eq 10
   cmp "$tmp/green.frames" "$tmp/recovered.frames"
   echo 'PASS: all 10 fragment trial frame hashes and timestamps match the original'
+  python3 scripts/compare-recovery-video.py "$tmp/green.mp4" "$tmp/recovered.mp4" "$tmp/red.mp4" > "$tmp/quality.json"
+  python3 - "$tmp/quality.json" <<'PYQUALITY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as report:
+    good, wrong = json.load(report)["candidates"]
+assert good["matchingDecodedFrames"] == good["matchingFramesAtSameTimestamp"] == 10
+assert good["sameDecodedOrder"] and good["decodeStatus"] == "complete"
+assert wrong["matchingDecodedFrames"] == 0 and wrong["decodeStatus"] == "complete"
+PYQUALITY
+
 
   ffmpeg -v error -f lavfi -i 'sine=f=440:r=48000:d=1' -c:a aac -f adts "$tmp/original.aac"
   python3 - "$tmp" <<'PYAUDIO'

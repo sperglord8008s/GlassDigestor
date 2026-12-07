@@ -95,3 +95,26 @@ the engine. Its file layer opens input and output by path and its
 `ff_internal.h` accesses FFmpeg internals tied to specific layout versions.
 Both need review against the descriptor boundary and the chosen FFmpeg pin.
 [Untrunc source](https://github.com/anthwlock/untrunc/tree/80844ce6412488331c51c1a831cb6ca0ee073dde)
+
+## ARM64 test candidate and comparison
+
+The build at `b9e1f3887524b3e6174d2e3f734be3a983da2ef3` passed Android and
+host CI and both x86 worker runtime jobs (API 26 and 35). The downloaded ARM64
+debug-signed APK matches the CI SHA-256
+`aa39ca6cceba5bdda0945f22c9ee753bcf1e3faa618ee2872e4003dabc33af8b`.
+The CI signer is the Android debug key. Physical ARM64 device and release-signing
+acceptance remain pending.
+[APK artifact](https://github.com/sperglord8008s/GlassDigestor/actions/runs/47750664295/artifacts/16030975308)
+· [worker runtime](https://github.com/sperglord8008s/GlassDigestor/actions/runs/47750664293)
+
+Compare recovered derivatives from controlled fixtures against a known original:
+
+```sh
+python3 scripts/compare-recovery-video.py original.mp4 trial-1.mp4 trial-2.mp4 > comparison.json
+```
+
+The host tool counts exact decoded frame hash matches with multiplicity, matches
+at the same timestamp, and decoded order. Frame and time bounds, decode failures
+and geometry mismatches are recorded. This covers the first video stream in
+strict decode mode. Audio, frame regions, relaxed decode and Android integration
+remain open.
