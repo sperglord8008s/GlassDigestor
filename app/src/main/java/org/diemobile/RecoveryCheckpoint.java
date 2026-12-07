@@ -118,6 +118,18 @@ final class RecoveryCheckpoint {
         }
     }
 
+    static FileRange continuation(long sourceSize, JSONObject scan) {
+        if (!scan.optBoolean("ok")) return null;
+        String stop = scan.optString("stop");
+        if (!stop.equals("RUN_LIMIT") && !stop.equals("INTERRUPTED")) return null;
+        long begin = scan.optLong("offset", -1), bytes = scan.optLong("length", -1);
+        if (begin < 0 || begin > sourceSize || bytes <= 0 || bytes > sourceSize - begin
+                || bytes > FileRange.MAX_OPERATION_BYTES) return null;
+        long next = scan.optLong("resumeOffset", scan.optLong("stopOffset", -1));
+        long end = begin + bytes;
+        return next >= begin && next < end ? new FileRange(sourceSize, next, end - next) : null;
+    }
+
     private static JSONArray locations(List<Uri> values) {
         JSONArray locations = new JSONArray();
         for (Uri value : values) locations.put(value.toString());

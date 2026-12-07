@@ -890,8 +890,19 @@ public final class WorkerRuntimeInstrumentation extends Instrumentation {
     private void recoveryCheckpoint() throws Exception {
         File journal = new File(directory, "recovery-checkpoint.json");
         android.net.Uri source = android.net.Uri.parse("content://org.diemobile.fixture/item");
+        byte[] frame = {(byte) 0xff, (byte) 0xf1, 0x50, 0x40, 1, 0x1f, (byte) 0xfc, 0x7f};
+        byte[] fixture = java.nio.ByteBuffer.allocate(42).put(frame).put(frame).put(frame)
+                .put(new byte[]{0, 0, 1, 0x67, 0x42, 0, 0x1f, (byte) 0x80,
+                        0, 0, 1, 0x68, (byte) 0x80, 0, 0, 1, 0x65, (byte) 0x80}).array();
+        File input = new File(directory, "recovery-paused-streams.bin");
+        write(input, fixture);
+        FileRange audio = new FileRange(fixture.length, 0, 3L * frame.length);
+        FileRange video = new FileRange(fixture.length, audio.length, fixture.length - audio.length);
+        JSONObject streams = new JSONObject()
+                .put("adtsScans", new JSONArray().put(recoveryStream(input, audio, true, true)))
+                .put("avcScans", new JSONArray().put(recoveryStream(input, video, false, true)));
         JSONObject captured = new JSONObject().put("schema", "org.diemobile.glass-recover")
-                .put("schemaVersion", 1).put("damaged", new JSONArray().put(new JSONObject()))
+                .put("schemaVersion", 1).put("damaged", new JSONArray().put(streams))
                 .put("references", new JSONArray()).put("capture", "original");
         try {
             RecoveryCheckpoint.write(journal, captured, java.util.Collections.singletonList(source),
@@ -908,10 +919,43 @@ public final class WorkerRuntimeInstrumentation extends Instrumentation {
             require(source.equals(state.sources.get(0))
                             && state.report.getString("capture").equals("original"),
                     "Recovered checkpoint differs from the previous completed analysis");
+            JSONObject restored = state.report.getJSONArray("damaged").getJSONObject(0);
+            JSONObject audioPause = restored.getJSONArray("adtsScans").getJSONObject(0);
+            JSONObject videoPause = restored.getJSONArray("avcScans").getJSONObject(0);
+            FileRange resumeAudio = RecoveryCheckpoint.continuation(fixture.length, audioPause);
+            FileRange resumeVideo = RecoveryCheckpoint.continuation(fixture.length, videoPause);
+            require(resumeAudio != null && resumeAudio.offset == audio.offset && resumeAudio.length == audio.length
+                            && resumeVideo != null && resumeVideo.offset == video.offset && resumeVideo.length == video.length,
+                    "Saved recovery scan did not retain its continuation range");
+            JSONObject audioResult = recoveryStream(input, resumeAudio, true, false);
+            JSONObject videoResult = recoveryStream(input, resumeVideo, false, false);
+            require(audioResult.getJSONArray("runs").getJSONObject(0).getLong("frames") == 3
+                            && videoResult.getJSONArray("runs").getJSONObject(0).getLong("idrUnits") == 1,
+                    "Continued recovery scans lost part of the original payload");
+            require(RecoveryCheckpoint.continuation(fixture.length, audioResult) == null
+                            && RecoveryCheckpoint.continuation(fixture.length, videoResult) == null
+                            && java.util.Arrays.equals(fixture, java.nio.file.Files.readAllBytes(input.toPath())),
+                    "Completed scans left a continuation or changed the input");
             record("recovery-checkpoint-atomic-replacement", new JSONObject()
-                    .put("rolledBackCancelledWrite", true).put("sourceCount", state.sources.size()));
+                    .put("rolledBackCancelledWrite", true).put("sourceCount", state.sources.size())
+                    .put("pausedAdtsAndAvcResumed", true));
         } finally {
             RecoveryCheckpoint.delete(journal);
+        }
+    }
+
+    private JSONObject recoveryStream(File input, FileRange range, boolean adts, boolean pause)
+            throws Exception {
+        String engine = adts ? "recovery-adts" : "recovery-avc";
+        try (BinaryWorkerClient client = new BinaryWorkerClient(target, engine)) {
+            JSONObject report = new JSONObject(adts
+                    ? client.scanAdts(input, range.offset, range.length, 3, () -> false, () -> pause)
+                    : client.scanAvc(input, range.offset, range.length, () -> false, () -> pause));
+            worker(report, engine);
+            require(report.getBoolean("ok")
+                            && report.getString("stop").equals(pause ? "INTERRUPTED" : "RANGE_END"),
+                    "Unexpected stop in " + engine);
+            return report;
         }
     }
 

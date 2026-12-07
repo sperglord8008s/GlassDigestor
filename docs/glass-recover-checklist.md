@@ -26,6 +26,8 @@ records the supported scope and validation boundaries.
 - [x] Stage a fragment trial from exact relative-offset moof/mdat pairs and a
   reference initialization prefix. Include a physical provenance manifest,
   ordered batch export, explicit per-reference outcomes and exact deduplication.
+- [x] Save ranked fragment outcomes and private initialization prefixes per
+  trial. Resume the remaining references or export the completed subset.
 - [x] Search selected arbitrary bytes for compatible ADTS frame runs across gaps.
 - [x] Recover exact H.264 Annex B candidates anchored by parameter sets and an
   IDR slice, retaining range-boundary uncertainty.
@@ -50,6 +52,8 @@ records the supported scope and validation boundaries.
   and real provider behavior.
 - [x] Atomically retain the latest completed analysis and ADTS scan boundaries.
   Reacquire and rehash damaged documents before resuming from a checkpoint.
+- [x] Pause and retain AAC/ADTS and H.264 Annex B scan passes with linked
+  continuation ranges and boundary uncertainty.
 - [ ] Add durable trial and partial decode state, managed storage/thermal budgets
   and foreground jobs.
 - [ ] Expand ground-truth damage classes and score additional public fixtures.

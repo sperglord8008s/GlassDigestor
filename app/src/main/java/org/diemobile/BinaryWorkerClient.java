@@ -51,17 +51,18 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner {
         return request(input, null, 0, input.length(), boxLimit, stop);
     }
 
-    String scanAdts(File input, long offset, long length, int minimum, BooleanSupplier stop)
-            throws Exception {
+    String scanAdts(File input, long offset, long length, int minimum,
+            BooleanSupplier stop, BooleanSupplier pause) throws Exception {
         if (!engine.equals("recovery-adts"))
             throw new IOException("ADTS analysis requires the ADTS worker");
-        return request(input, null, offset, length, minimum, stop);
+        return request(input, null, offset, length, minimum, stop, pause);
     }
 
-    String scanAvc(File input, long offset, long length, BooleanSupplier stop) throws Exception {
+    String scanAvc(File input, long offset, long length, BooleanSupplier stop, BooleanSupplier pause)
+            throws Exception {
         if (!engine.equals("recovery-avc"))
             throw new IOException("AVC analysis requires the Annex B worker");
-        return request(input, null, offset, length, -1, stop);
+        return request(input, null, offset, length, -1, stop, pause);
     }
 
     @Override
@@ -97,6 +98,11 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner {
             int member,
             BooleanSupplier stop)
             throws Exception {
+        return request(input, destination, offset, length, member, stop, null);
+    }
+
+    private String request(File input, File destination, long offset, long length, int member,
+            BooleanSupplier stop, BooleanSupplier pause) throws Exception {
         if (Looper.myLooper() == Looper.getMainLooper())
             throw new IOException("Binary worker client must run off the UI thread");
         EvidenceRows.check(stop);
@@ -109,6 +115,7 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner {
         AtomicReference<Exception> failure = new AtomicReference<>();
         CountDownLatch connected = new CountDownLatch(1);
         AtomicBoolean bound = new AtomicBoolean(), finished = new AtomicBoolean();
+        AtomicBoolean dispatched = new AtomicBoolean(), pauseSent = new AtomicBoolean();
         long started = SystemClock.elapsedRealtime();
         ServiceConnection connection =
                 new ServiceConnection() {
@@ -164,14 +171,12 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner {
                                 requestDetail);
                         Messenger service = remote.get();
                         if (service != null)
-                            try {
-                                Message cancel = Message.obtain(null, BinaryWorkerService.CANCEL);
-                                cancel.getData().putString("token", token);
-                                service.send(cancel);
-                            } catch (RemoteException ignored) {
-                            }
+                            signal(service, BinaryWorkerService.CANCEL, token);
                         main.post(unbind);
                         connected.countDown();
+                    } else if (stopped == null && pause != null && dispatched.get()
+                            && pause.getAsBoolean() && pauseSent.compareAndSet(false, true)) {
+                        signal(remote.get(), BinaryWorkerService.PAUSE_RECOVERY, token);
                     }
                 },
                 0,
@@ -223,7 +228,12 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner {
                 arguments.putLong("offset", offset);
                 arguments.putLong("length", length);
                 arguments.putInt("member", member);
+                if (pause != null && pause.getAsBoolean()) {
+                    arguments.putBoolean("pauseRequested", true);
+                    pauseSent.set(true);
+                }
                 remote.get().send(request);
+                dispatched.set(true);
                 DebugJournal.record(context, "worker_request_dispatched", requestDetail);
             }
             pipe[1].close();
@@ -296,6 +306,16 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner {
                         } catch (IOException ignored) {
                         }
             main.post(unbind);
+        }
+    }
+
+    private static void signal(Messenger service, int action, String token) {
+        try {
+            Message message = Message.obtain(null, action);
+            message.getData().putString("token", token);
+            service.send(message);
+        } catch (RemoteException ignored) {
+            // Request failure is handled by the connection and report reader.
         }
     }
 

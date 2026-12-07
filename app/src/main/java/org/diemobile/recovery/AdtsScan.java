@@ -25,8 +25,9 @@ public final class AdtsScan {
     public static final class Run {
         public final long offset, length, frames;
         public final int sampleRate, profile, channelConfiguration, mpegId;
+        public final boolean endsAtInterruption;
 
-        Run(long offset, long length, long frames, int config) {
+        Run(long offset, long length, long frames, int config, boolean endsAtInterruption) {
             this.offset = offset;
             this.length = length;
             this.frames = frames;
@@ -34,18 +35,24 @@ public final class AdtsScan {
             profile = (config >> 7) & 3;
             channelConfiguration = config & 7;
             mpegId = (config >> 9) & 1;
+            this.endsAtInterruption = endsAtInterruption;
         }
     }
 
     public enum Stop { RANGE_END, RUN_LIMIT, INTERRUPTED }
 
     public static final class Report {
-        public final long stopOffset;
+        public final long stopOffset, resumeOffset;
         public final Stop stop;
         public final List<Run> runs;
 
         Report(long stopOffset, Stop stop, List<Run> runs) {
+            this(stopOffset, stopOffset, stop, runs);
+        }
+
+        Report(long stopOffset, long resumeOffset, Stop stop, List<Run> runs) {
             this.stopOffset = stopOffset;
+            this.resumeOffset = resumeOffset;
             this.stop = stop;
             this.runs = Collections.unmodifiableList(runs);
         }
@@ -74,11 +81,10 @@ public final class AdtsScan {
             long frames = 1;
             while (end - next >= 7) {
                 if (cancelled.getAsBoolean()) {
-                    if (frames >= minFrames) {
-                        runs.add(new Run(pos, next - pos, frames, config));
-                        pos = next;
-                    }
-                    return new Report(pos, Stop.INTERRUPTED, runs);
+                    if (frames < minFrames) return new Report(pos, Stop.INTERRUPTED, runs);
+                    runs.add(new Run(pos, next - pos, frames, config, true));
+                    // Recheck the anchor to keep any short compatible tail in the same run.
+                    return new Report(next, pos, Stop.INTERRUPTED, runs);
                 }
                 int following = header(reader, next, end);
                 if (following == 0 || following >> 13 != config) break;
@@ -86,7 +92,7 @@ public final class AdtsScan {
                 next += following & 8191;
             }
             if (frames >= minFrames) {
-                runs.add(new Run(pos, next - pos, frames, config));
+                runs.add(new Run(pos, next - pos, frames, config, false));
                 pos = next;
             } else {
                 pos++;

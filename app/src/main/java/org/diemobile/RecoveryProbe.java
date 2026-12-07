@@ -45,11 +45,13 @@ final class RecoveryProbe {
                     .put("offset", run.offset).put("length", run.length).put("frames", run.frames)
                     .put("sampleRateHz", run.sampleRate).put("profile", run.profile)
                     .put("channelConfiguration", run.channelConfiguration).put("mpegId", run.mpegId)
+                    .put("endsAtInterruption", run.endsAtInterruption)
                     .put("decodeStatus", "unverified"));
         }
         return new JSONObject().put("ok", true).put("strategy", "adjacent-aac-adts")
                 .put("offset", offset).put("length", length).put("minFrames", minimum)
-                .put("stopOffset", report.stopOffset).put("stop", report.stop.name())
+                .put("stopOffset", report.stopOffset).put("resumeOffset", report.resumeOffset)
+                .put("stop", report.stop.name())
                 .put("runLimit", AdtsScan.MAX_RUNS)
                 .put("runs", runs).toString();
     }

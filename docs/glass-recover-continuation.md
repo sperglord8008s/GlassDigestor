@@ -13,11 +13,19 @@ and [capability matrix](glass-recover-capabilities.md) define the remaining work
   The activity uses `BinaryWorkerClient` for recovery strategies and MPV.
 - `RecoveryActivity` owns SAF pickers, read-only private snapshots, analysis and
   manual tools. It uses `PreparedExport` and hands private snapshots to Gallerize.
-- `RecoveryCheckpoint` commits the latest complete report and private SAF handles
-  in Android's no-backup directory. No source bytes live in the checkpoint.
-  Resume acquires fresh snapshots and validates sizes and SHA-256 before publishing.
-  A revoked grant or changed source refuses resumption. ADTS can continue at the
-  prior deadline or run-limit boundary. The active report retains ADTS and AVC scan pages.
+- `RecoveryCheckpoint` commits the analysis, recovery outcomes and private SAF
+  handles in Android's no-backup directory. Resume reacquires damaged sources
+  and checks size and SHA-256. AAC/ADTS and H.264 Annex B scans can pause
+  cooperatively and retain their candidates and restart points. Continue from
+  any retained partial scan. A continuation can revisit an open candidate and
+  keeps both reports. The limit is eight passes per source and strategy.
+- `RecoveryFragmentTrials` saves each ranked outcome before starting the next
+  reference. A cancelled batch can resume at the next unrecorded reference or
+  export the completed subset. The private store retains exact initialization
+  prefixes under the existing 256 MiB budget. Export assembles each unique
+  result from its verified prefix and the rehashed damaged source. Completed
+  trials can export even if the reference grant has expired. Clearing or
+  replacing the saved analysis removes its stored prefixes.
 - The runtime lab compiles the production worker sources and checks actual
   descriptor/UID behavior with a truncated mdat fixture.
 
@@ -47,24 +55,20 @@ window focus. API 26 passed.
 
 ## Next implementation order
 
-1. Verify the descriptor-based production worker and Activity against Android
-   CI and a real ARM64 device. Exercise SAF identity, handoff, cancellation,
-   storage and configuration changes. Extend the existing completed-analysis
-   checkpoint to durable, report-linked partial outcomes for expensive strategies.
-2. Audit exact FFmpeg and Untrunc upstream commits, licenses, options and native
+1. Audit exact FFmpeg and Untrunc upstream commits, licenses, options and native
    packaging. Build a descriptor-based libav bridge with explicit demuxers,
    disabled external protocols, output budgets and bounded decoder diagnostics.
    Verify decoded outputs and source ranges against independent FFmpeg oracles.
-3. Put each recovery strategy behind a resumable, durable trial scheduler. Hash
+2. Extend resumable trials to the native decode and repair strategies. Hash
    snapshots and parameter sets, publish results atomically, retain partial
    outputs and errors, and support candidate exclusion and prioritization.
-4. Expand fragment and elementary stream recovery to reference-free AVC/HEVC
+3. Expand fragment and elementary stream recovery to reference-free AVC/HEVC
    and damaged relative/absolute sample tables before widening the format
    matrix. Preserve alternative offsets/timelines. Treat decoder concealment as
    distinct from independently recovered pixels and synthetic restoration.
-5. Compare strict and relaxed decoding on a generated corruption matrix and
-   additional CFReDS cases. Keep ARM64/SAF/runtime verification distinct from
-   host results and require reproducible open-source packaging before release.
+4. Compare strict and relaxed decoding on a generated corruption matrix and
+   additional CFReDS cases. Run Android CI and the ARM64 device pass for SAF,
+   handoff, cancellation, storage and configuration changes before release.
 
 ## Verification at this milestone
 

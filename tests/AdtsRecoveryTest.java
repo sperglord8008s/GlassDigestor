@@ -5,6 +5,7 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicLong;
 
 public final class AdtsRecoveryTest {
     public static void main(String[] args) throws Exception {
@@ -29,6 +30,19 @@ public final class AdtsRecoveryTest {
             require(AdtsScan.scan(input, 0, 65534, 3, () -> false).runs.isEmpty());
             require(AdtsScan.scan(input, 3, input.size() - 3, 3, () -> true).stop
                     == AdtsScan.Stop.INTERRUPTED);
+            AtomicLong checks = new AtomicLong();
+            AdtsScan.Report partial = AdtsScan.scan(input, first.offset, first.length, 3,
+                    () -> checks.incrementAndGet() == first.frames - 1);
+            require(partial.stop == AdtsScan.Stop.INTERRUPTED && partial.runs.size() == 1);
+            AdtsScan.Run prefix = partial.runs.get(0);
+            require(prefix.endsAtInterruption && prefix.frames == first.frames - 2);
+            require(partial.stopOffset == prefix.offset + prefix.length && partial.resumeOffset == first.offset);
+            require(AdtsScan.scan(input, partial.stopOffset, first.offset + first.length - partial.stopOffset,
+                    3, () -> false).runs.isEmpty());
+            AdtsScan.Report continued = AdtsScan.scan(input, partial.resumeOffset,
+                    first.offset + first.length - partial.resumeOffset, 3, () -> false);
+            require(continued.runs.size() == 1 && continued.runs.get(0).length == first.length
+                    && !continued.runs.get(0).endsAtInterruption);
             require(Arrays.equals(before, Files.readAllBytes(damaged)));
         }
     }

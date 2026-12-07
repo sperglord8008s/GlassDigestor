@@ -12,13 +12,11 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 
 import org.diemobile.recovery.ReferencePlan;
-import org.diemobile.recovery.FragmentLayout;
 import org.diemobile.recovery.AdtsScan;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -26,33 +24,34 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Collections;
-import java.util.HashMap;
-import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipOutputStream;
-import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class RecoveryActivity extends Activity {
     private static final int SOURCE = 1, REFERENCES = 2, EXPORT = 3;
     private static final int MAX_REFERENCES = 16;
     private static final int MAX_SOURCES = 16;
+    private static final int MAX_SCAN_PASSES = 8;
     private static final int PROJECT_BOX_BUDGET = 131072;
     private static final long SNAPSHOT_BUDGET = 8L * 1024 * 1024 * 1024;
+    private static final Object CHECKPOINT_LOCK = new Object();
+    private static long checkpointRevision;
     private final ExecutorService tasks = Executors.newSingleThreadExecutor();
     private volatile boolean stopped;
     private LinearLayout pane;
     private final ArrayList<Uri> sources = new ArrayList<>();
     private final ArrayList<Uri> refs = new ArrayList<>();
-    private File directory, checkpointFile;
+    private File directory, checkpointFile, fragmentStorage;
     private boolean hasCheckpoint;
+    private long activeCheckpointRevision;
     private JSONObject report;
     private List<Uri> capturedSources = Collections.emptyList();
     private List<Uri> capturedReferences = Collections.emptyList();
     private final ArrayList<InputSnapshot> owned = new ArrayList<>();
     private PreparedExport export;
     private boolean busy;
+    private AtomicBoolean pauseScan;
     private int boxLimit = RecoveryProbe.DEFAULT_BOX_LIMIT;
     private int selectedSource;
     private int boxPage, avcPage, audioPage, avcScanIndex = -1, audioScanIndex = -1;
@@ -70,6 +69,7 @@ public final class RecoveryActivity extends Activity {
             return;
         }
         checkpointFile = new File(getNoBackupFilesDir(), "glass-recover-checkpoint.json");
+        fragmentStorage = new File(getNoBackupFilesDir(), "glass-recover-fragment-trials");
         hasCheckpoint = RecoveryCheckpoint.exists(checkpointFile);
         if (saved != null) {
             ArrayList<Uri> savedSources = saved.getParcelableArrayList("sources");
@@ -99,6 +99,14 @@ public final class RecoveryActivity extends Activity {
         pane.addView(WorkbenchUi.section(this, "Glass Recover"));
         if (!status.isEmpty()) note(status);
         if (busy) {
+            if (pauseScan != null && !pauseScan.get() && !stopped) {
+                AtomicBoolean pause = pauseScan;
+                button("Pause and save scan", () -> {
+                    pause.set(true);
+                    status = "Pausing scan…";
+                    render();
+                });
+            }
             button("Cancel", () -> {
                 stopped = true;
                 status = "Cancelling…";
@@ -108,12 +116,7 @@ public final class RecoveryActivity extends Activity {
         }
         if (hasCheckpoint && report == null)
             button("Resume last analysis", this::restoreAnalysis);
-        if (hasCheckpoint) button("Clear saved analysis", () -> {
-            RecoveryCheckpoint.delete(checkpointFile);
-            hasCheckpoint = false;
-            status = "Saved analysis cleared.";
-            render();
-        });
+        if (hasCheckpoint) button("Clear saved analysis", this::clearSavedAnalysis);
         button("Choose damaged files (" + sources.size() + ")", () -> pick(SOURCE));
         button("Choose reference files (" + refs.size() + ")", () -> pick(REFERENCES));
         if (!refs.isEmpty()) button("Clear references", () -> { refs.clear(); render(); });
@@ -184,7 +187,7 @@ public final class RecoveryActivity extends Activity {
                 else note("This source exceeds the existing Gallerize input limit of "
                         + PhotoRecReport.MAX_INPUT_BYTES + " bytes. Select a range to extract or scan here.");
                 if (scan != null && scan.optBoolean("relocatableFragments")) {
-                    showFragmentTrials(input, ranking);
+                    showFragmentTrials(input, row, ranking);
                 }
                 note("Inspect carved files, hexadecimal bytes and entropy in Gallerize. Export a range here to preserve exact bytes, including incomplete media payloads.");
                 EditText start = number("Physical offset in bytes", offset);
@@ -211,7 +214,7 @@ public final class RecoveryActivity extends Activity {
                         minimum.setText(Integer.toString(AdtsScan.DEFAULT_MIN_FRAMES)));
                 note("AAC/ADTS scanning searches the selected byte range across gaps, up to 256 MiB per pass. Adjacent matching headers support each candidate. Decoding and CRC verification are separate checks.");
                 JSONArray audioHistory = row.optJSONArray("adtsScans");
-                if (audioHistory == null || audioHistory.length() < 8) button("Scan range for AAC/ADTS", () -> {
+                if (audioHistory == null || audioHistory.length() < MAX_SCAN_PASSES) button("Scan range for AAC/ADTS", () -> {
                     try {
                         FileRange range = new FileRange(input.size,
                                 Long.parseLong(start.getText().toString()),
@@ -221,31 +224,15 @@ public final class RecoveryActivity extends Activity {
                         if (frames < 2 || frames > AdtsScan.MAX_MIN_FRAMES)
                             throw new IllegalArgumentException("Enter 2–" + AdtsScan.MAX_MIN_FRAMES + " frames");
                         minimumAudioFrames = frames;
-                        offset = range.offset;
-                        length = range.length;
-                        scanAudio(input, range, frames, row);
+                        scanAudio(input, range, frames, row, 0);
                     } catch (Exception error) {
                         minimum.setError(error.getMessage());
                     }
                 });
                 else note("Eight AAC/ADTS scans are retained for this analysis. Export the report before starting a fresh analysis.");
-                if (audioHistory != null && audioHistory.length() > 0 && audioHistory.length() < 8) {
-                    JSONObject last = audioHistory.getJSONObject(audioHistory.length() - 1);
-                    long next = last.optLong("stopOffset", -1);
-                    long scanEnd = last.optLong("offset") + last.optLong("length");
-                    if (last.optBoolean("ok") && next >= 0 && next < scanEnd) {
-                        button("Continue AAC/ADTS scan from byte " + next, () -> {
-                            offset = next;
-                            length = scanEnd - next;
-                            scanAudio(input, new FileRange(input.size, offset, length),
-                                    last.optInt("minFrames"), row);
-                        });
-                    }
-                }
-
                 showAvcRuns(row, input);
                 JSONArray avcHistory = row.optJSONArray("avcScans");
-                if (avcHistory == null || avcHistory.length() < 8) {
+                if (avcHistory == null || avcHistory.length() < MAX_SCAN_PASSES) {
                     note("AVC/Annex B scanning looks for H.264 start codes, parameter sets and IDR slices within the selected byte range. A candidate ending at the range boundary may end inside a NAL unit.");
                     button("Scan range for H.264 Annex B", () -> {
                         try {
@@ -253,15 +240,12 @@ public final class RecoveryActivity extends Activity {
                                     Long.parseLong(start.getText().toString()),
                                     Long.parseLong(count.getText().toString()));
                             range.requireOperationBudget();
-                            offset = range.offset;
-                            length = range.length;
-                            scanAvc(input, range, row);
+                            scanAvc(input, range, row, 0);
                         } catch (Exception error) {
                             count.setError(error.getMessage());
                         }
                     });
-                }
-
+                } else note("Eight H.264 scans are retained for this analysis. Export the report before starting a fresh analysis.");
             }
             button("Export analysis JSON", () -> prepare(() -> PreparedExport.stream(directory,
                     "glass-recover-analysis.json", "application/json",
@@ -271,13 +255,17 @@ public final class RecoveryActivity extends Activity {
         }
     }
 
-    private void scanAvc(InputSnapshot input, FileRange range, JSONObject row) {
+    private void scanAvc(InputSnapshot input, FileRange range, JSONObject row, int previousPass) {
+        offset = range.offset;
+        length = range.length;
+        AtomicBoolean pause = new AtomicBoolean();
         start("Scanning range for H.264 Annex B…", () -> {
             JSONObject result;
             try (BinaryWorkerClient worker = new BinaryWorkerClient(this, "recovery-avc")) {
-                result = new JSONObject(worker.scanAvc(input.file, range.offset, range.length, () -> stopped));
+                result = new JSONObject(worker.scanAvc(input.file, range.offset, range.length,
+                        () -> stopped, pause::get));
             }
-            String saved = recordScan(row, "avcScans", result);
+            String saved = recordScan(row, "avcScans", result, previousPass);
             return () -> {
                 avcPage = 0;
                 avcScanIndex = -1;
@@ -285,7 +273,7 @@ public final class RecoveryActivity extends Activity {
                         : result.optString("error", "H.264 Annex B scan failed.");
                 showCheckpointStatus(saved);
             };
-        });
+        }, pause);
     }
 
     private void showAvcRuns(JSONObject row, InputSnapshot input) throws Exception {
@@ -294,6 +282,7 @@ public final class RecoveryActivity extends Activity {
         int selected = avcScanIndex < 0 ? history.length() - 1 : avcScanIndex;
         JSONObject scan = history.getJSONObject(selected);
         note("H.264 Annex B scan " + (selected + 1) + " of " + history.length());
+        if (scan.has("continuedFromPass")) note("Continued from scan " + scan.getInt("continuedFromPass"));
         if (selected > 0) button("Previous H.264 scan", () -> {
             avcScanIndex = selected - 1;
             avcPage = 0;
@@ -311,11 +300,17 @@ public final class RecoveryActivity extends Activity {
         }
         note(runs.length() + " H.264 candidates · " + scan.optString("stop")
                 + " at byte " + scan.optLong("stopOffset"));
+        FileRange next = RecoveryCheckpoint.continuation(input.size, scan);
+        if (next != null && history.length() < MAX_SCAN_PASSES) {
+            button("Continue H.264 scan from byte " + next.offset,
+                    () -> scanAvc(input, next, row, selected + 1));
+        }
         int first = avcPage * 12;
         for (int i = first; i < Math.min(first + 12, runs.length()); i++) {
             JSONObject run = runs.getJSONObject(i);
             long start = run.getLong("offset"), bytes = run.getLong("length");
-            button("Export H.264 bytes at " + start + " · " + run.getLong("idrUnits") + " IDR slices",
+            button("Export H.264 bytes at " + start + " · " + run.getLong("idrUnits") + " IDR slices"
+                            + (run.optBoolean("endsAtScanBoundary") ? " · uncertain end" : ""),
                     () -> prepare(() -> PreparedExport.range(directory, "source-" + (selectedSource + 1)
                                     + "-avc-" + start + "-" + bytes + ".h264",
                             input.file, new FileRange(input.size, start, bytes), () -> stopped)));
@@ -324,23 +319,38 @@ public final class RecoveryActivity extends Activity {
         if (first + 12 < runs.length()) button("Next H.264 candidates", () -> { avcPage++; render(); });
     }
 
-    private String recordScan(JSONObject row, String key, JSONObject result) throws Exception {
+    private String recordScan(JSONObject row, String key, JSONObject result, int previousPass) throws Exception {
         EvidenceRows.check(() -> stopped);
+        if (previousPass > 0) result.put("continuedFromPass", previousPass);
         JSONArray history = row.optJSONArray(key);
-        if (history == null) history = new JSONArray();
+        boolean newHistory = history == null;
+        if (newHistory) history = new JSONArray();
         history.put(result);
         row.put(key, history);
-        return saveCheckpoint(report, capturedSources, capturedReferences);
+        try {
+            writeActiveCheckpoint();
+            return null;
+        } catch (java.io.InterruptedIOException cancelled) {
+            history.remove(history.length() - 1);
+            if (newHistory) row.remove(key);
+            throw cancelled;
+        } catch (Exception failure) {
+            return failure.toString();
+        }
     }
 
-    private void scanAudio(InputSnapshot input, FileRange range, int frames, JSONObject row) {
+    private void scanAudio(InputSnapshot input, FileRange range, int frames, JSONObject row,
+            int previousPass) {
+        offset = range.offset;
+        length = range.length;
+        AtomicBoolean pause = new AtomicBoolean();
         start("Scanning range for AAC/ADTS…", () -> {
             JSONObject result;
             try (BinaryWorkerClient worker = new BinaryWorkerClient(this, "recovery-adts")) {
                 result = new JSONObject(worker.scanAdts(input.file, range.offset, range.length,
-                        frames, () -> stopped));
+                        frames, () -> stopped, pause::get));
             }
-            String saved = recordScan(row, "adtsScans", result);
+            String saved = recordScan(row, "adtsScans", result, previousPass);
             return () -> {
                 audioPage = 0;
                 audioScanIndex = -1;
@@ -348,7 +358,7 @@ public final class RecoveryActivity extends Activity {
                         : result.optString("error", "AAC/ADTS scan failed.");
                 showCheckpointStatus(saved);
             };
-        });
+        }, pause);
     }
 
     private void showAudioRuns(JSONObject row, InputSnapshot input) throws Exception {
@@ -357,6 +367,7 @@ public final class RecoveryActivity extends Activity {
         int selected = audioScanIndex < 0 ? history.length() - 1 : audioScanIndex;
         JSONObject scan = history.getJSONObject(selected);
         note("AAC/ADTS scan " + (selected + 1) + " of " + history.length());
+        if (scan.has("continuedFromPass")) note("Continued from scan " + scan.getInt("continuedFromPass"));
         if (selected > 0) button("Previous audio scan", () -> {
             audioScanIndex = selected - 1;
             audioPage = 0;
@@ -374,12 +385,20 @@ public final class RecoveryActivity extends Activity {
         }
         note(runs.length() + " audio candidates · " + scan.optString("stop")
                 + " at byte " + scan.optLong("stopOffset"));
+        FileRange next = RecoveryCheckpoint.continuation(input.size, scan);
+        if (next != null && history.length() < MAX_SCAN_PASSES) {
+            button("Continue AAC/ADTS scan from byte " + next.offset, () -> {
+                minimumAudioFrames = scan.optInt("minFrames", AdtsScan.DEFAULT_MIN_FRAMES);
+                scanAudio(input, next, minimumAudioFrames, row, selected + 1);
+            });
+        }
         int first = audioPage * 12;
         for (int i = first; i < Math.min(first + 12, runs.length()); i++) {
             JSONObject run = runs.getJSONObject(i);
             long start = run.getLong("offset"), bytes = run.getLong("length");
             button("Select " + run.getLong("frames") + " ADTS frames at " + start
-                    + " · " + run.getInt("sampleRateHz") + " Hz", () -> {
+                    + " · " + run.getInt("sampleRateHz") + " Hz"
+                    + (run.optBoolean("endsAtInterruption") ? " · partial run" : ""), () -> {
                 offset = start;
                 length = bytes;
                 render();
@@ -393,7 +412,8 @@ public final class RecoveryActivity extends Activity {
         if (first + 12 < runs.length()) button("Next audio candidates", () -> { audioPage++; render(); });
     }
 
-    private void showFragmentTrials(InputSnapshot source, JSONArray ranking) throws Exception {
+    private void showFragmentTrials(InputSnapshot source, JSONObject sourceRow, JSONArray ranking)
+            throws Exception {
         JSONArray references = report.getJSONArray("references");
         ArrayList<Integer> order = new ArrayList<>();
         boolean hasCandidate = false;
@@ -402,110 +422,120 @@ public final class RecoveryActivity extends Activity {
             int index = ranking.getJSONObject(i).getInt("referenceIndex");
             order.add(index);
             JSONObject row = references.getJSONObject(index);
-            if (initializationBytes(row) == 0) continue;
+            if (RecoveryFragmentTrials.initializationBytes(row) == 0) continue;
             hasCandidate = true;
             button("Export fragment trial with " + row.getString("name"),
-                    () -> prepare(() -> fragmentTrials(source, references,
-                            Collections.singletonList(index))));
+                    () -> prepare(() -> exportSingleTrial(source, references, index)));
         }
-        if (hasCandidate && order.size() > 1)
-            button("Export ranked fragment trials", () ->
-                    prepare(() -> fragmentTrials(source, references, order)));
-    }
-
-    private static long initializationBytes(JSONObject reference) {
-        JSONObject structure = reference.optJSONObject("structure");
-        return structure == null ? 0 : structure.optLong("initializationBytes");
-    }
-
-    private PreparedExport fragmentTrials(InputSnapshot source, JSONArray references,
-            List<Integer> order) throws Exception {
-        return PreparedExport.streamBytes(directory, "glass-recover-fragment-trials.zip",
-                "application/zip", out -> {
-                    JSONArray outcomes = new JSONArray();
-                    JSONObject manifest = new JSONObject().put("strategy", "prepend-fragment-initialization")
-                            .put("schemaVersion", 1).put("syntheticRestoration", false)
-                            .put("sourceSha256", source.sha256).put("sourceBytes", source.size)
-                            .put("outputBudgetBytes", FileRange.MAX_OPERATION_BYTES)
-                            .put("trialOrder", outcomes);
-                    Map<String, String> prefixOutputs = new HashMap<>();
-                    long remaining = FileRange.MAX_OPERATION_BYTES - 65536;
-                    try (ZipOutputStream zip = new ZipOutputStream(out)) {
-                        zip.setLevel(java.util.zip.Deflater.NO_COMPRESSION);
-                        for (int index : order) {
-                            EvidenceRows.check(() -> stopped);
-                            JSONObject row = references.getJSONObject(index);
-                            JSONObject outcome = new JSONObject().put("referenceIndex", index)
-                                    .put("referenceSha256", row.opt("sha256"));
-                            outcomes.put(outcome);
-                            long prefix = initializationBytes(row);
-                            if (prefix == 0) {
-                                outcome.put("status", "no-supported-initialization");
-                                continue;
-                            }
-                            if (prefix > FileRange.MAX_OPERATION_BYTES - 65536 - source.size) {
-                                outcome.put("status", "output-too-large");
-                                continue;
-                            }
-                            InputSnapshot captured = null;
-                            String prefixHash;
-                            try {
-                                captured = acquire(capturedReferences.get(index), row.getLong("size"));
-                                if (!row.getString("sha256").equals(captured.sha256))
-                                    throw new IOException("Reference changed since analysis");
-                                prefixHash = RangeAnalysis.inspect(captured.file,
-                                        new FileRange(captured.size, 0, prefix), () -> stopped).sha256;
-                            } catch (Exception error) {
-                                if (captured != null) captured.close();
-                                EvidenceRows.check(() -> stopped);
-                                outcome.put("status", "reference-error")
-                                        .put("error", error.getClass().getSimpleName() + ": " + error.getMessage());
-                                continue;
-                            }
-                            try (InputSnapshot reference = captured) {
-                                String previous = prefixOutputs.get(prefixHash);
-                                if (previous == null && prefix + source.size > remaining) {
-                                    outcome.put("status", "output-budget-exhausted");
-                                    continue;
-                                }
-                                String entry = previous == null
-                                        ? "trial-reference-" + (index + 1) + ".mp4" : previous;
-                                if (previous == null) {
-                                    writeFragmentTrial(zip, entry, reference, prefix, source);
-                                    remaining -= prefix + source.size;
-                                    prefixOutputs.put(prefixHash, entry);
-                                }
-                                outcome.put("status", previous == null ? "written" : "identical-output")
-                                        .put("entry", entry).put("decodeStatus", "unverified")
-                                        .put("initializationSha256", prefixHash)
-                                        .put("ranges", new JSONArray()
-                                                .put(fragmentRange("reference-initialization-hypothesis",
-                                                        reference.sha256, prefix, 0))
-                                                .put(fragmentRange("exact-damaged-source-bytes",
-                                                        source.sha256, source.size, prefix)));
-                            }
-                        }
-                        zip.putNextEntry(new ZipEntry("provenance.json"));
-                        zip.write(manifest.toString(2).getBytes(StandardCharsets.UTF_8));
-                        zip.closeEntry();
+        JSONObject saved = sourceRow.optJSONObject("fragmentTrials");
+        if (saved == null) {
+            if (hasCandidate) button("Run and save ranked fragment trials", () ->
+                    runFragmentTrials(source, sourceRow, references, order));
+            return;
+        }
+        JSONArray outcomes = saved.getJSONArray("trialOrder");
+        int planned = saved.getJSONArray("plannedReferenceIndices").length();
+        note(outcomes.length() + " of " + planned + " fragment trials recorded.");
+        for (int i = 0; i < outcomes.length(); i++) {
+            JSONObject outcome = outcomes.getJSONObject(i);
+            String name = references.getJSONObject(outcome.getInt("referenceIndex")).getString("name");
+            note(name + " · " + outcome.getString("status").replace('-', ' '));
+            if (outcome.has("error")) note(outcome.getString("error"));
+        }
+        if (outcomes.length() < planned) button("Continue saved fragment trials", () ->
+                runFragmentTrials(source, sourceRow, references, order));
+        if (outcomes.length() > 0) button("Export saved fragment trials", () ->
+                prepare(() -> {
+                    synchronized (CHECKPOINT_LOCK) {
+                        return RecoveryFragmentTrials.export(directory, fragmentStorage, saved, source, () -> stopped);
                     }
-                }, () -> stopped);
+                }));
     }
 
-    private static JSONObject fragmentRange(String origin, String hash, long bytes, long outputOffset)
-            throws org.json.JSONException {
-        return new JSONObject().put("origin", origin).put("sha256", hash).put("sourceOffset", 0)
-                .put("length", bytes).put("outputOffset", outputOffset);
+    private void runFragmentTrials(InputSnapshot source, JSONObject sourceRow, JSONArray references,
+            List<Integer> order) {
+        start("Running ranked fragment trials…", () -> {
+            synchronized (CHECKPOINT_LOCK) {
+                requireCurrentCheckpoint();
+                JSONObject plan = sourceRow.optJSONObject("fragmentTrials");
+                if (plan == null) {
+                    plan = RecoveryFragmentTrials.plan(source, order);
+                    sourceRow.put("fragmentTrials", plan);
+                    try {
+                        writeActiveCheckpoint();
+                    } catch (Exception failure) {
+                        sourceRow.remove("fragmentTrials");
+                        throw failure;
+                    }
+                }
+                RecoveryFragmentTrials.run(fragmentStorage, plan, source, references,
+                        this::acquireReference, this::writeActiveCheckpoint, () -> stopped);
+            }
+            return () -> {
+                hasCheckpoint = true;
+                status = "Fragment trials recorded.";
+            };
+        });
     }
 
-    private void writeFragmentTrial(ZipOutputStream zip, String entry, InputSnapshot reference,
-            long prefix, InputSnapshot source) throws IOException {
-        try (FileInputStream referenceBytes = new FileInputStream(reference.file);
-                FileInputStream sourceBytes = new FileInputStream(source.file)) {
-            zip.putNextEntry(new ZipEntry(entry));
-            FragmentLayout.writeTrial(referenceBytes.getChannel(), reference.size,
-                    prefix, sourceBytes.getChannel(), source.size, zip, () -> stopped);
-            zip.closeEntry();
+    private PreparedExport exportSingleTrial(InputSnapshot source, JSONArray references, int index)
+            throws Exception {
+        File storage = java.nio.file.Files.createTempDirectory(directory.toPath(), "fragment-trial-").toFile();
+        try {
+            JSONObject plan = RecoveryFragmentTrials.plan(source, Collections.singletonList(index));
+            RecoveryFragmentTrials.run(storage, plan, source, references, this::acquireReference,
+                    () -> {}, () -> stopped);
+            return RecoveryFragmentTrials.export(directory, storage, plan, source, () -> stopped);
+        } finally {
+            RecoveryFragmentTrials.clear(storage);
+        }
+    }
+
+    private InputSnapshot acquireReference(int index, long size) throws Exception {
+        return acquire(capturedReferences.get(index), size);
+    }
+
+    private void writeActiveCheckpoint() throws Exception {
+        synchronized (CHECKPOINT_LOCK) {
+            requireCurrentCheckpoint();
+            RecoveryCheckpoint.write(checkpointFile, report, capturedSources, capturedReferences, () -> stopped);
+            activeCheckpointRevision = ++checkpointRevision;
+        }
+    }
+
+    private void requireCurrentCheckpoint() throws IOException {
+        EvidenceRows.check(() -> stopped);
+        if (activeCheckpointRevision != checkpointRevision)
+            throw new IOException("Saved analysis changed in another workbench. Reopen it to continue.");
+    }
+
+    private void clearSavedAnalysis() {
+        start("Clearing saved analysis…", () -> {
+            String cleanup;
+            synchronized (CHECKPOINT_LOCK) {
+                EvidenceRows.check(() -> stopped);
+                if (report != null) requireCurrentCheckpoint();
+                RecoveryCheckpoint.delete(checkpointFile);
+                activeCheckpointRevision = ++checkpointRevision;
+                cleanup = clearFragmentStorage();
+                if (report != null) {
+                    JSONArray damaged = report.getJSONArray("damaged");
+                    for (int i = 0; i < damaged.length(); i++) damaged.getJSONObject(i).remove("fragmentTrials");
+                }
+            }
+            return () -> {
+                hasCheckpoint = false;
+                status = cleanup == null ? "Saved analysis cleared." : cleanup;
+            };
+        });
+    }
+
+    private String clearFragmentStorage() {
+        try {
+            RecoveryFragmentTrials.clear(fragmentStorage);
+            return null;
+        } catch (IOException error) {
+            return "Could not clear saved fragment initialization bytes. " + error.getMessage();
         }
     }
 
@@ -676,7 +706,11 @@ public final class RecoveryActivity extends Activity {
                         .put("snapshotBudgetBytes", SNAPSHOT_BUDGET)
                         .put("damaged", sourceRows).put("references", referenceRows);
                 EvidenceRows.check(() -> stopped);
-                String saved = saveCheckpoint(completed, damaged, references);
+                String saved, cleanup;
+                synchronized (CHECKPOINT_LOCK) {
+                    saved = saveCheckpoint(completed, damaged, references);
+                    cleanup = saved == null ? clearFragmentStorage() : null;
+                }
                 published = true;
                 return () -> {
                     if (stopped) {
@@ -687,6 +721,7 @@ public final class RecoveryActivity extends Activity {
                     showAnalysis(completed, damaged, references, captured);
                     status = "Analysis captured.";
                     showCheckpointStatus(saved);
+                    if (cleanup != null) status += " " + cleanup;
                 };
             } finally {
                 if (!published) closeAll(captured);
@@ -697,9 +732,12 @@ public final class RecoveryActivity extends Activity {
     private String saveCheckpoint(JSONObject captured, List<Uri> damaged, List<Uri> references) {
         try {
             RecoveryCheckpoint.write(checkpointFile, captured, damaged, references, () -> stopped);
+            activeCheckpointRevision = ++checkpointRevision;
             return null;
         } catch (Exception failure) {
-            return failure.getMessage();
+            // An unsaved analysis cannot update a different analysis's durable trial storage.
+            activeCheckpointRevision = RecoveryCheckpoint.exists(checkpointFile) ? -1 : checkpointRevision;
+            return failure.toString();
         }
     }
 
@@ -724,7 +762,12 @@ public final class RecoveryActivity extends Activity {
 
     private void restoreAnalysis() {
         start("Reacquiring checkpoint sources and verifying SHA-256…", () -> {
-            RecoveryCheckpoint checkpoint = RecoveryCheckpoint.read(checkpointFile, MAX_SOURCES, MAX_REFERENCES);
+            RecoveryCheckpoint checkpoint;
+            long revision;
+            synchronized (CHECKPOINT_LOCK) {
+                checkpoint = RecoveryCheckpoint.read(checkpointFile, MAX_SOURCES, MAX_REFERENCES);
+                revision = checkpointRevision;
+            }
             JSONArray rows = checkpoint.report.getJSONArray("damaged");
             ArrayList<InputSnapshot> restored = new ArrayList<>();
             boolean published = false;
@@ -746,6 +789,11 @@ public final class RecoveryActivity extends Activity {
                     remaining -= source.size;
                 }
                 EvidenceRows.check(() -> stopped);
+                synchronized (CHECKPOINT_LOCK) {
+                    if (revision != checkpointRevision)
+                        throw new IOException("Saved analysis changed while reading sources. Reopen it to continue.");
+                    activeCheckpointRevision = revision;
+                }
                 published = true;
                 return () -> {
                     if (stopped) {
@@ -841,8 +889,13 @@ public final class RecoveryActivity extends Activity {
     private interface Operation { Runnable run() throws Exception; }
 
     private void start(String label, Operation operation) {
+        start(label, operation, null);
+    }
+
+    private void start(String label, Operation operation, AtomicBoolean pause) {
         busy = true;
         stopped = false;
+        pauseScan = pause;
         status = label;
         render();
         tasks.execute(() -> {
@@ -855,6 +908,7 @@ public final class RecoveryActivity extends Activity {
             Runnable result = completion;
             runOnUiThread(() -> {
                 busy = false;
+                pauseScan = null;
                 if (stopped) status = "Cancelled.";
                 result.run();
                 if (!isDestroyed()) render();

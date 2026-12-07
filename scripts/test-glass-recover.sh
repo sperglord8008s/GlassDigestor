@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-only
 set -eu
 cd "$(dirname "$0")/.."
@@ -40,6 +40,13 @@ PYTEST
   sha256sum "$tmp/red.mp4" "$tmp/fragments.bin" > "$tmp/source.sha256"
   java -cp "$tmp" org.diemobile.recovery.FragmentRecoveryTest "$tmp/red.mp4" \
     "$tmp/fragments.bin" "$tmp/invalid.bin" "$tmp/recovered.mp4"
+  source scripts/test-dependencies.sh
+  load_json_test_dependency "$tmp"
+  javac --release 11 -cp "$tmp:$json_test_jar" -d "$tmp" \
+    app/src/main/java/org/diemobile/{Inspector,InputSnapshot,FileRange,RangeAnalysis,EvidenceRows,PreparedExport,RecoveryFragmentTrials}.java \
+    tests/FragmentTrialCheckpointTest.java
+  java -cp "$tmp:$json_test_jar" org.diemobile.FragmentTrialCheckpointTest "$tmp/red.mp4" \
+    "$tmp/fragments.bin" "$tmp" "$tmp/recovered.mp4"
   sha256sum -c "$tmp/source.sha256"
   for file in green recovered; do
     ffmpeg -v error -xerror -i "$tmp/$file.mp4" -map 0:v:0 -f framemd5 "$tmp/$file.frames"

@@ -13,11 +13,23 @@ import java.util.concurrent.*;
 
 /** Descriptor-only isolated UID. It never receives an input/output filesystem path. */
 public final class BinaryWorkerService extends Service {
-    static final int RUN = 1, CANCEL = 2;
+    static final int RUN = 1, CANCEL = 2, PAUSE_RECOVERY = 3;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private String activeToken;
+    private ActiveRequest activeRequest;
     private boolean isolated;
     private Messenger messenger;
+
+    private static final class ActiveRequest {
+        final String token;
+        final boolean pausable;
+        volatile boolean paused;
+
+        ActiveRequest(String token, String engine, boolean pauseRequested) {
+            this.token = token;
+            pausable = engine.equals("recovery-adts") || engine.equals("recovery-avc");
+            paused = pausable && pauseRequested;
+        }
+    }
 
     @Override
     public void onCreate() {
@@ -30,10 +42,16 @@ public final class BinaryWorkerService extends Service {
                                 message -> {
                                     Bundle data = message.getData();
                                     String token = data.getString("token");
+                                    boolean ownsRequest = isolated && activeRequest != null
+                                            && activeRequest.token.equals(token);
                                     if (message.what == CANCEL) {
-                                        if (isolated && token != null && token.equals(activeToken))
+                                        if (ownsRequest)
                                             android.os.Process.killProcess(
                                                     android.os.Process.myPid());
+                                        return true;
+                                    }
+                                    if (message.what == PAUSE_RECOVERY) {
+                                        if (ownsRequest && activeRequest.pausable) activeRequest.paused = true;
                                         return true;
                                     }
                                     if (message.what != RUN) return false;
@@ -62,7 +80,7 @@ public final class BinaryWorkerService extends Service {
                                                                     && !engine.equals("recovery-adts")
                                                                     && !engine.equals("recovery-avc")
                                                             ? "Unsupported worker engine"
-                                                            : activeToken != null
+                                                            : activeRequest != null
                                                                     ? "Binary worker is already"
                                                                             + " serving another"
                                                                             + " request"
@@ -85,7 +103,6 @@ public final class BinaryWorkerService extends Service {
                                             rejection = invalidLimits.getMessage();
                                     }
                                     AnalysisTimeLimits.Request requestLimits = limits;
-                                    if (rejection == null) activeToken = token;
                                     // A rejected second client must not queue behind a slow first
                                     // job.
                                     // Its small error envelope fits a fresh pipe and needs no
@@ -95,7 +112,7 @@ public final class BinaryWorkerService extends Service {
                                     int member = data.getInt("member", -1);
                                     if (rejection != null)
                                         execute(
-                                                token,
+                                                null,
                                                 input,
                                                 output,
                                                 payload,
@@ -105,11 +122,14 @@ public final class BinaryWorkerService extends Service {
                                                 member,
                                                 requestLimits,
                                                 rejection);
-                                    else
+                                    else {
+                                        ActiveRequest request = new ActiveRequest(token, engine,
+                                                data.getBoolean("pauseRequested"));
+                                        activeRequest = request;
                                         worker.execute(
                                                 () ->
                                                         execute(
-                                                                token,
+                                                                request,
                                                                 input,
                                                                 output,
                                                                 payload,
@@ -119,12 +139,13 @@ public final class BinaryWorkerService extends Service {
                                                                 member,
                                                                 requestLimits,
                                                                 null));
+                                    }
                                     return true;
                                 }));
     }
 
     private void execute(
-            String token,
+            ActiveRequest request,
             ParcelFileDescriptor input,
             ParcelFileDescriptor output,
             ParcelFileDescriptor payload,
@@ -136,7 +157,8 @@ public final class BinaryWorkerService extends Service {
             String rejection) {
         try (ParcelFileDescriptor source = input;
                 ParcelFileDescriptor destination = payload;
-                OutputStream target = new ParcelFileDescriptor.AutoCloseOutputStream(output)) {
+                OutputStream target = new ParcelFileDescriptor.AutoCloseOutputStream(output);
+                Closeable ownership = () -> releaseRequest(request)) {
             String result;
             try {
                 if (rejection != null) throw new IOException(rejection);
@@ -162,11 +184,11 @@ public final class BinaryWorkerService extends Service {
                         switch (engine) {
                             case "recovery-adts":
                                 result = RecoveryProbe.adts(reader.getChannel(), offset, length, member,
-                                        () -> SystemClock.elapsedRealtime() > deadline);
+                                        () -> request.paused || SystemClock.elapsedRealtime() > deadline);
                                 break;
                             case "recovery-avc":
                                 result = RecoveryProbe.avc(reader.getChannel(), offset, length,
-                                        () -> SystemClock.elapsedRealtime() > deadline);
+                                        () -> request.paused || SystemClock.elapsedRealtime() > deadline);
                                 break;
                             default:
                                 result = RecoveryProbe.scan(reader.getChannel(), member,
@@ -240,13 +262,14 @@ public final class BinaryWorkerService extends Service {
             target.write('}');
         } catch (Exception ignored) {
             /* Pipe closure/crash is an explicit incomplete-report failure in the caller. */
-        } finally {
-            new Handler(Looper.getMainLooper())
-                    .post(
-                            () -> {
-                                if (token.equals(activeToken)) activeToken = null;
-                            });
         }
+    }
+
+    private void releaseRequest(ActiveRequest request) {
+        // Queue the ownership change before closing the response pipe and waking the client.
+        if (request != null) new Handler(Looper.getMainLooper()).post(() -> {
+            if (request == activeRequest) activeRequest = null;
+        });
     }
 
     private static void close(ParcelFileDescriptor value) {
