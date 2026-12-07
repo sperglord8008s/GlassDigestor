@@ -83,6 +83,7 @@ public final class WorkerRuntimeInstrumentation extends Instrumentation {
             pdfPages();
             mediaPreview();
             recoveryStructure();
+            recoveryCheckpoint();
             cancelBlockedReporter(abc);
             record("normal-client-recovers-after-worker-death", hash(abc));
             textActions();
@@ -884,6 +885,34 @@ public final class WorkerRuntimeInstrumentation extends Instrumentation {
             require(original.read() == -1, "Recovery worker changed input length");
         }
         record("isolated-recovery-truncated-media-range", result);
+    }
+
+    private void recoveryCheckpoint() throws Exception {
+        File journal = new File(directory, "recovery-checkpoint.json");
+        android.net.Uri source = android.net.Uri.parse("content://org.diemobile.fixture/item");
+        JSONObject captured = new JSONObject().put("schema", "org.diemobile.glass-recover")
+                .put("schemaVersion", 1).put("damaged", new JSONArray().put(new JSONObject()))
+                .put("references", new JSONArray()).put("capture", "original");
+        try {
+            RecoveryCheckpoint.write(journal, captured, java.util.Collections.singletonList(source),
+                    java.util.Collections.emptyList(), () -> false);
+            captured.put("capture", "cancelled-replacement");
+            try {
+                RecoveryCheckpoint.write(journal, captured, java.util.Collections.singletonList(source),
+                        java.util.Collections.emptyList(), () -> true);
+                throw new AssertionError("Cancelled recovery checkpoint replaced the saved analysis");
+            } catch (InterruptedIOException expected) {
+                // Read the original after a refused replacement.
+            }
+            RecoveryCheckpoint state = RecoveryCheckpoint.read(journal, 1, 0);
+            require(source.equals(state.sources.get(0))
+                            && state.report.getString("capture").equals("original"),
+                    "Recovered checkpoint differs from the previous completed analysis");
+            record("recovery-checkpoint-atomic-replacement", new JSONObject()
+                    .put("rolledBackCancelledWrite", true).put("sourceCount", state.sources.size()));
+        } finally {
+            RecoveryCheckpoint.delete(journal);
+        }
     }
 
     private void worker(JSONObject report, String engine) throws Exception {

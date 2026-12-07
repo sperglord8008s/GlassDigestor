@@ -12,6 +12,6 @@
 | FFmpeg and Untrunc | FFmpeg is a host fixture generator and independent decode oracle. | Android recovery engines and Untrunc trials remain pending. |
 | Independent / partial frames | Existing downstream previews through Gallerize. | Codec-level salvage, damaged regions and frame galleries remain pending. |
 | Exhaustive / comparative recovery | ADTS has an adjustable consecutive-frame threshold. Ranked trials cover the supported fragment strategy. | General search grids, automated exhaustive trials and comparative quality metrics remain pending. |
-| Resumption | Active Activity owns the report and inputs. Cancellation and worker deadline handling use existing transport. | Durable progress, partial media recovery across restarts and foreground/thermal policies remain pending. |
+| Resumption | One private, non-backed-up atomic analysis checkpoint and retained completed ADTS scan boundaries. Resume requires readable SAF grants and matching SHA-256. | Device verification, checkpointed rebuilds and foreground/thermal policies remain pending. |
 | Provenance and reporting | Exact source bytes and reference initialization hypotheses have separate spans and identities. The trial projects no synthetic visuals. Analysis JSON includes captured errors, observations and limits. | Host pixel/timestamp comparison is independent of the app report. |
 | Licensing and operation | GPL-3.0-only sources, existing offline worker and SAF exports, no new runtime dependency. | Full APK rebuild, handset acceptance and future native engine notices remain pending. |

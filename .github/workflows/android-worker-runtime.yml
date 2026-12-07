@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   pull_request:
   push:
-    branches: ['main', 'codex/**']
+    branches: ['main', 'codex/**', 'feature/glass-recover']
 permissions:
   contents: read
 jobs:

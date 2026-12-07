@@ -25,6 +25,7 @@ CHECKS = {
     "captured-analysis-limits-and-private-diagnostics",
     "isolated-photorec-large-mpeg-pack-retention",
     "isolated-recovery-truncated-media-range",
+    "recovery-checkpoint-atomic-replacement",
 }
 MAX_REPORT_BYTES = 64 * 1024 * 1024
 REPORT_READ_ATTEMPTS = 3

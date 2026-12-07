@@ -46,6 +46,9 @@ records the supported scope and validation boundaries.
 - [x] Rerun the existing native NIST CFReDS L0_Video pipeline and score exact exports.
 - [ ] Verify the new worker IPC case in Android CI and test cancellation, storage
   and real provider behavior.
-- [ ] Add durable checkpoints, restarts, storage/thermal budgets and foreground jobs.
+- [x] Atomically retain the latest completed analysis and ADTS scan boundaries.
+  Reacquire and rehash damaged documents before resuming from a checkpoint.
+- [ ] Add durable trial and partial decode state, managed storage/thermal budgets
+  and foreground jobs.
 - [ ] Expand ground-truth damage classes and score additional public fixtures.
 - [ ] Run full Android/host gates and audit reproducible APK and corresponding source.

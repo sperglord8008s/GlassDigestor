@@ -13,6 +13,11 @@ and [capability matrix](glass-recover-capabilities.md) define the remaining work
   The activity uses `BinaryWorkerClient` for the two recovery strategies and MPV.
 - `RecoveryActivity` owns SAF pickers, read-only private snapshots, analysis and
   manual tools. It uses `PreparedExport` and hands private snapshots to Gallerize.
+- `RecoveryCheckpoint` commits the latest complete report and private SAF handles
+  in Android's no-backup directory. No source bytes live in the checkpoint.
+  Resume acquires fresh snapshots and validates sizes and SHA-256 before publishing.
+  A revoked grant or changed source refuses resumption. ADTS can continue at the
+  prior deadline or run-limit boundary. The active report retains each scan page.
 - The runtime lab compiles the production worker sources and checks actual
   descriptor/UID behavior with a truncated mdat fixture.
 
@@ -44,8 +49,8 @@ during inspection, so the API 35 failure cause is unresolved.
 
 1. Verify the descriptor-based production worker and Activity against Android
    CI and a real ARM64 device. Exercise SAF identity, handoff, cancellation,
-   storage and configuration changes. Add lifecycle-persistent project manifests
-   before retaining large snapshot sets across Activity/process deaths.
+   storage and configuration changes. Extend the existing completed-analysis
+   checkpoint to durable, report-linked partial outcomes for expensive strategies.
 2. Audit exact FFmpeg and Untrunc upstream commits, licenses, options and native
    packaging. Build a descriptor-based libav bridge with explicit demuxers,
    disabled external protocols, output budgets and bounded decoder diagnostics.
@@ -67,5 +72,7 @@ The focused recovery checks, `scripts/test.sh` and `scripts/test-native.sh`
 passed locally. The fresh NIST score report has SHA-256
 `74da85e197827e50f44b4c1dd2603299b01012c68c82b7fdd2dad730d28a744e`.
 The workbench accepts regular SAF document selection. Folder intake, Android
-process-death recovery and fully decoded in-app quality comparison remain on
-the checklist.
+device verification of process-death recovery, and fully decoded in-app
+quality comparison remain on the checklist. The first branch CI run passed
+the host media gate and stopped the APK build job at the AAPT2 resource
+fixture step. The AAPT2 fixture step passed independently in this workspace.

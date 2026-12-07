@@ -45,7 +45,8 @@ public final class RecoveryActivity extends Activity {
     private LinearLayout pane;
     private final ArrayList<Uri> sources = new ArrayList<>();
     private final ArrayList<Uri> refs = new ArrayList<>();
-    private File directory;
+    private File directory, checkpointFile;
+    private boolean hasCheckpoint;
     private JSONObject report;
     private List<Uri> capturedSources = Collections.emptyList();
     private List<Uri> capturedReferences = Collections.emptyList();
@@ -54,7 +55,7 @@ public final class RecoveryActivity extends Activity {
     private boolean busy;
     private int boxLimit = RecoveryProbe.DEFAULT_BOX_LIMIT;
     private int selectedSource;
-    private int boxPage, audioPage;
+    private int boxPage, audioPage, audioScanIndex = -1;
     private int minimumAudioFrames = AdtsScan.DEFAULT_MIN_FRAMES;
     private String status = "";
     private long offset, length;
@@ -68,6 +69,8 @@ public final class RecoveryActivity extends Activity {
             finish();
             return;
         }
+        checkpointFile = new File(getNoBackupFilesDir(), "glass-recover-checkpoint.json");
+        hasCheckpoint = RecoveryCheckpoint.exists(checkpointFile);
         if (saved != null) {
             ArrayList<Uri> savedSources = saved.getParcelableArrayList("sources");
             ArrayList<Uri> savedRefs = saved.getParcelableArrayList("references");
@@ -103,6 +106,14 @@ public final class RecoveryActivity extends Activity {
             });
             return;
         }
+        if (hasCheckpoint && report == null)
+            button("Resume last analysis", this::restoreAnalysis);
+        if (hasCheckpoint) button("Clear saved analysis", () -> {
+            RecoveryCheckpoint.delete(checkpointFile);
+            hasCheckpoint = false;
+            status = "Saved analysis cleared.";
+            render();
+        });
         button("Choose damaged files (" + sources.size() + ")", () -> pick(SOURCE));
         button("Choose reference files (" + refs.size() + ")", () -> pick(REFERENCES));
         if (!refs.isEmpty()) button("Clear references", () -> { refs.clear(); render(); });
@@ -130,6 +141,7 @@ public final class RecoveryActivity extends Activity {
                 button(row.getString("name"), () -> {
                     selectedSource = index;
                     boxPage = audioPage = 0;
+                    audioScanIndex = -1;
                     offset = 0;
                     length = owned.get(index) == null ? 0 : Math.min(owned.get(index).size, FileRange.MAX_OPERATION_BYTES);
                     render();
@@ -163,11 +175,14 @@ public final class RecoveryActivity extends Activity {
             InputSnapshot input = owned.get(selectedSource);
             if (input != null) {
                 pane.addView(WorkbenchUi.section(this, "Recover source bytes"));
-                button("Find embedded files in Gallerize", () -> startActivity(
+                if (input.size <= PhotoRecReport.MAX_INPUT_BYTES)
+                    button("Find embedded files in Gallerize", () -> startActivity(
                         new Intent(this, GallerizeActivity.class)
                                 .putExtra("path", input.file.getAbsolutePath())
                                 .putExtra("name", row.optString("name"))
                                 .putExtra("sha256", input.sha256).putExtra("sourceSize", input.size)));
+                else note("This source exceeds the existing Gallerize input limit of "
+                        + PhotoRecReport.MAX_INPUT_BYTES + " bytes. Select a range to extract or scan here.");
                 if (scan != null && scan.optBoolean("relocatableFragments")) {
                     showFragmentTrials(input, ranking);
                 }
@@ -190,7 +205,7 @@ public final class RecoveryActivity extends Activity {
                         count.setError(error.getMessage());
                     }
                 });
-                showAudioRuns(row);
+                showAudioRuns(row, input);
                 EditText minimum = number("Minimum adjacent ADTS frames", minimumAudioFrames);
                 button("Reset minimum ADTS frames", () ->
                         minimum.setText(Integer.toString(AdtsScan.DEFAULT_MIN_FRAMES)));
@@ -214,6 +229,19 @@ public final class RecoveryActivity extends Activity {
                     }
                 });
                 else note("Eight AAC/ADTS scans are retained for this analysis. Export the report before starting a fresh analysis.");
+                if (audioHistory != null && audioHistory.length() > 0 && audioHistory.length() < 8) {
+                    JSONObject last = audioHistory.getJSONObject(audioHistory.length() - 1);
+                    long next = last.optLong("stopOffset", -1);
+                    long scanEnd = last.optLong("offset") + last.optLong("length");
+                    if (last.optBoolean("ok") && next >= 0 && next < scanEnd) {
+                        button("Continue AAC/ADTS scan from byte " + next, () -> {
+                            offset = next;
+                            length = scanEnd - next;
+                            scanAudio(input, new FileRange(input.size, offset, length),
+                                    last.optInt("minFrames"), row);
+                        });
+                    }
+                }
 
             }
             button("Export analysis JSON", () -> prepare(() -> PreparedExport.stream(directory,
@@ -231,29 +259,43 @@ public final class RecoveryActivity extends Activity {
                 result = new JSONObject(worker.scanAdts(input.file, range.offset, range.length,
                         frames, () -> stopped));
             }
+            EvidenceRows.check(() -> stopped);
+            JSONArray history = row.optJSONArray("adtsScans");
+            if (history == null) history = new JSONArray();
+            history.put(result);
+            row.put("adtsScans", history);
+            String saved = saveCheckpoint(report, capturedSources, capturedReferences);
             return () -> {
-                if (stopped) return;
-                try {
-                    JSONArray history = row.optJSONArray("adtsScans");
-                    if (history == null) history = new JSONArray();
-                    history.put(result);
-                    row.put("adtsScans", history);
-                    audioPage = 0;
-                    status = result.optBoolean("ok") ? "AAC/ADTS scan captured."
-                            : result.optString("error", "AAC/ADTS scan failed.");
-                } catch (org.json.JSONException error) {
-                    status = error.toString();
-                }
+                audioPage = 0;
+                audioScanIndex = -1;
+                status = result.optBoolean("ok") ? "AAC/ADTS scan captured."
+                        : result.optString("error", "AAC/ADTS scan failed.");
+                showCheckpointStatus(saved);
             };
         });
     }
 
-    private void showAudioRuns(JSONObject row) throws Exception {
+    private void showAudioRuns(JSONObject row, InputSnapshot input) throws Exception {
         JSONArray history = row.optJSONArray("adtsScans");
         if (history == null || history.length() == 0) return;
-        JSONObject scan = history.getJSONObject(history.length() - 1);
+        int selected = audioScanIndex < 0 ? history.length() - 1 : audioScanIndex;
+        JSONObject scan = history.getJSONObject(selected);
+        note("AAC/ADTS scan " + (selected + 1) + " of " + history.length());
+        if (selected > 0) button("Previous audio scan", () -> {
+            audioScanIndex = selected - 1;
+            audioPage = 0;
+            render();
+        });
+        if (selected + 1 < history.length()) button("Next audio scan", () -> {
+            audioScanIndex = selected + 1;
+            audioPage = 0;
+            render();
+        });
         JSONArray runs = scan.optJSONArray("runs");
-        if (runs == null) return;
+        if (runs == null) {
+            note(scan.optString("error", "This scan returned no ranges."));
+            return;
+        }
         note(runs.length() + " audio candidates · " + scan.optString("stop")
                 + " at byte " + scan.optLong("stopOffset"));
         int first = audioPage * 12;
@@ -266,6 +308,10 @@ public final class RecoveryActivity extends Activity {
                 length = bytes;
                 render();
             });
+            button("Export AAC bytes at " + start, () -> prepare(() ->
+                    PreparedExport.range(directory, "source-" + (selectedSource + 1)
+                                    + "-adts-" + start + "-" + bytes + ".aac",
+                            input.file, new FileRange(input.size, start, bytes), () -> stopped)));
         }
         if (audioPage > 0) button("Previous audio candidates", () -> { audioPage--; render(); });
         if (first + 12 < runs.length()) button("Next audio candidates", () -> { audioPage++; render(); });
@@ -440,7 +486,8 @@ public final class RecoveryActivity extends Activity {
     private void pick(int request) {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
                 .addCategory(Intent.CATEGORY_OPENABLE)
-                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         startActivityForResult(intent, request);
     }
 
@@ -486,6 +533,13 @@ public final class RecoveryActivity extends Activity {
         if (selected.size() > maximum) {
             status = "Select at most " + maximum + " files for this role.";
         } else if (!selected.isEmpty()) {
+            for (Uri uri : selected) {
+                try {
+                    getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                } catch (SecurityException ignored) {
+                    // The provider may grant only the active session.
+                }
+            }
             ArrayList<Uri> destination = request == SOURCE ? sources : refs;
             destination.clear();
             destination.addAll(selected);
@@ -546,6 +600,7 @@ public final class RecoveryActivity extends Activity {
                         .put("snapshotBudgetBytes", SNAPSHOT_BUDGET)
                         .put("damaged", sourceRows).put("references", referenceRows);
                 EvidenceRows.check(() -> stopped);
+                String saved = saveCheckpoint(completed, damaged, references);
                 published = true;
                 return () -> {
                     if (stopped) {
@@ -553,19 +608,85 @@ public final class RecoveryActivity extends Activity {
                         if (isDestroyed()) directory.delete();
                         return;
                     }
-                    closeAll(owned);
-                    owned.clear();
-                    owned.addAll(captured);
-                    report = completed;
-                    capturedSources = damaged;
-                    capturedReferences = references;
-                    selectedSource = boxPage = audioPage = 0;
-                    offset = 0;
-                    length = owned.get(0) == null ? 0 : Math.min(owned.get(0).size, FileRange.MAX_OPERATION_BYTES);
+                    showAnalysis(completed, damaged, references, captured);
                     status = "Analysis captured.";
+                    showCheckpointStatus(saved);
                 };
             } finally {
                 if (!published) closeAll(captured);
+            }
+        });
+    }
+
+    private String saveCheckpoint(JSONObject captured, List<Uri> damaged, List<Uri> references) {
+        try {
+            RecoveryCheckpoint.write(checkpointFile, captured, damaged, references, () -> stopped);
+            return null;
+        } catch (Exception failure) {
+            return failure.getMessage();
+        }
+    }
+
+    private void showCheckpointStatus(String failure) {
+        hasCheckpoint = RecoveryCheckpoint.exists(checkpointFile);
+        if (failure != null) status += " Checkpoint unavailable. " + failure;
+    }
+
+    private void showAnalysis(JSONObject completed, List<Uri> damaged, List<Uri> references,
+            ArrayList<InputSnapshot> captured) {
+        closeAll(owned);
+        owned.clear();
+        owned.addAll(captured);
+        report = completed;
+        capturedSources = damaged;
+        capturedReferences = references;
+        selectedSource = boxPage = audioPage = 0;
+        audioScanIndex = -1;
+        offset = 0;
+        length = owned.get(0) == null ? 0 : Math.min(owned.get(0).size, FileRange.MAX_OPERATION_BYTES);
+    }
+
+    private void restoreAnalysis() {
+        start("Reacquiring checkpoint sources and verifying SHA-256…", () -> {
+            RecoveryCheckpoint checkpoint = RecoveryCheckpoint.read(checkpointFile, MAX_SOURCES, MAX_REFERENCES);
+            JSONArray rows = checkpoint.report.getJSONArray("damaged");
+            ArrayList<InputSnapshot> restored = new ArrayList<>();
+            boolean published = false;
+            try {
+                long remaining = SNAPSHOT_BUDGET;
+                for (int i = 0; i < rows.length(); i++) {
+                    JSONObject row = rows.getJSONObject(i);
+                    if (!row.has("sha256")) {
+                        restored.add(null);
+                        continue;
+                    }
+                    long size = row.getLong("size");
+                    if (size < 0 || size > remaining)
+                        throw new IOException("Recovered project exceeds the source snapshot budget");
+                    InputSnapshot source = acquire(checkpoint.sources.get(i), size);
+                    restored.add(source);
+                    if (source.size != size || !source.sha256.equals(row.getString("sha256")))
+                        throw new IOException("Source " + (i + 1) + " changed since analysis");
+                    remaining -= source.size;
+                }
+                EvidenceRows.check(() -> stopped);
+                published = true;
+                return () -> {
+                    if (stopped) {
+                        closeAll(restored);
+                        if (isDestroyed()) directory.delete();
+                        return;
+                    }
+                    sources.clear();
+                    sources.addAll(checkpoint.sources);
+                    refs.clear();
+                    refs.addAll(checkpoint.references);
+                    boxLimit = checkpoint.report.optInt("requestedBoxLimit", RecoveryProbe.DEFAULT_BOX_LIMIT);
+                    showAnalysis(checkpoint.report, checkpoint.sources, checkpoint.references, restored);
+                    status = "Analysis restored and source identities verified.";
+                };
+            } finally {
+                if (!published) closeAll(restored);
             }
         });
     }
