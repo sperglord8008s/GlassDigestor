@@ -82,6 +82,7 @@ public final class WorkerRuntimeInstrumentation extends Instrumentation {
             photoRecMpeg();
             pdfPages();
             mediaPreview();
+            recoveryStructure();
             cancelBlockedReporter(abc);
             record("normal-client-recovers-after-worker-death", hash(abc));
             textActions();
@@ -859,6 +860,30 @@ public final class WorkerRuntimeInstrumentation extends Instrumentation {
     private void record(String name, JSONObject evidence) throws Exception {
         checks.put(
                 new JSONObject().put("name", name).put("passed", true).put("evidence", evidence));
+    }
+
+    private void recoveryStructure() throws Exception {
+        File input = new File(directory, "recovery-short-mdat.bin");
+        byte[] fixture = java.nio.ByteBuffer.allocate(20)
+                .putInt(8).putInt(0x66747970)
+                .putInt(40).putInt(0x6d646174).putInt(0x12345678).array();
+        write(input, fixture);
+        JSONObject result;
+        try (BinaryWorkerClient client = new BinaryWorkerClient(target, "recovery")) {
+            result = new JSONObject(client.scanRecovery(input, 8, () -> false));
+        }
+        worker(result, "recovery");
+        require(result.getBoolean("ok") && result.getLong("fileSize") == fixture.length
+                        && result.getBoolean("mediaWithoutObservedMovieBox")
+                        && result.getString("stop").equals("TRUNCATED_BOX")
+                        && result.getJSONArray("boxes").getJSONObject(1).getLong("availableSize") == 12,
+                "Unexpected truncated recovery range");
+        try (InputStream original = new FileInputStream(input)) {
+            for (byte value : fixture)
+                require(original.read() == (value & 255), "Recovery worker changed input bytes");
+            require(original.read() == -1, "Recovery worker changed input length");
+        }
+        record("isolated-recovery-truncated-media-range", result);
     }
 
     private void worker(JSONObject report, String engine) throws Exception {

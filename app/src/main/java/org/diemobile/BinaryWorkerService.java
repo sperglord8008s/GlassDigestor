@@ -58,6 +58,8 @@ public final class BinaryWorkerService extends Service {
                                                                     && !engine.equals("resources")
                                                                     && !engine.equals("hashes")
                                                                     && !engine.equals("archive")
+                                                                    && !engine.equals("recovery")
+                                                                    && !engine.equals("recovery-adts")
                                                             ? "Unsupported worker engine"
                                                             : activeToken != null
                                                                     ? "Binary worker is already"
@@ -150,6 +152,17 @@ public final class BinaryWorkerService extends Service {
                                             offset,
                                             length,
                                             member);
+                } else if (engine.equals("recovery") || engine.equals("recovery-adts")) {
+                    long deadline = SystemClock.elapsedRealtime() + 25000;
+                    try (ParcelFileDescriptor.AutoCloseInputStream reader =
+                            new ParcelFileDescriptor.AutoCloseInputStream(
+                                    ParcelFileDescriptor.dup(source.getFileDescriptor()))) {
+                        result = engine.equals("recovery")
+                                ? RecoveryProbe.scan(reader.getChannel(), member,
+                                        () -> SystemClock.elapsedRealtime() > deadline)
+                                : RecoveryProbe.adts(reader.getChannel(), offset, length, member,
+                                        () -> SystemClock.elapsedRealtime() > deadline);
+                    }
                 } else if (engine.equals("photorec")) {
                     if (!PhotoRecEngine.AVAILABLE)
                         throw new IOException(

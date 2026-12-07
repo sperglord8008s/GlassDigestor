@@ -146,3 +146,11 @@ signatures before activation; immutable prior snapshots support rollback.
 Activation establishes neither every rule's correctness nor complete Qt/API
 compatibility. Detailed build/test commands and current next steps stay in
 [continuation](continuation.md), rather than accumulating release stories here.
+
+
+## Glass Recover workbench
+
+See the [implementation checklist](glass-recover-checklist.md),
+[capability matrix](glass-recover-capabilities.md) and
+[continuation](glass-recover-continuation.md) for the dedicated feature branch.
+The existing desktop parity and published release gates remain independent.

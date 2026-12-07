@@ -1,0 +1,702 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package org.diemobile;
+
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Bundle;
+import android.text.InputType;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+
+import org.diemobile.recovery.ReferencePlan;
+import org.diemobile.recovery.FragmentLayout;
+import org.diemobile.recovery.AdtsScan;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+import java.nio.charset.StandardCharsets;
+
+public final class RecoveryActivity extends Activity {
+    private static final int SOURCE = 1, REFERENCES = 2, EXPORT = 3;
+    private static final int MAX_REFERENCES = 16;
+    private static final int MAX_SOURCES = 16;
+    private static final int PROJECT_BOX_BUDGET = 131072;
+    private static final long SNAPSHOT_BUDGET = 8L * 1024 * 1024 * 1024;
+    private final ExecutorService tasks = Executors.newSingleThreadExecutor();
+    private volatile boolean stopped;
+    private LinearLayout pane;
+    private final ArrayList<Uri> sources = new ArrayList<>();
+    private final ArrayList<Uri> refs = new ArrayList<>();
+    private File directory;
+    private JSONObject report;
+    private List<Uri> capturedSources = Collections.emptyList();
+    private List<Uri> capturedReferences = Collections.emptyList();
+    private final ArrayList<InputSnapshot> owned = new ArrayList<>();
+    private PreparedExport export;
+    private boolean busy;
+    private int boxLimit = RecoveryProbe.DEFAULT_BOX_LIMIT;
+    private int selectedSource;
+    private int boxPage, audioPage;
+    private int minimumAudioFrames = AdtsScan.DEFAULT_MIN_FRAMES;
+    private String status = "";
+    private long offset, length;
+
+    @Override public void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        try {
+            directory = java.nio.file.Files.createTempDirectory(
+                    getCacheDir().toPath(), "glass-recover-").toFile();
+        } catch (IOException failure) {
+            finish();
+            return;
+        }
+        if (saved != null) {
+            ArrayList<Uri> savedSources = saved.getParcelableArrayList("sources");
+            ArrayList<Uri> savedRefs = saved.getParcelableArrayList("references");
+            if (savedSources != null) sources.addAll(savedSources);
+            if (savedRefs != null) refs.addAll(savedRefs);
+            boxLimit = saved.getInt("boxLimit", RecoveryProbe.DEFAULT_BOX_LIMIT);
+        }
+        render();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putParcelableArrayList("sources", sources);
+        out.putParcelableArrayList("references", refs);
+        out.putInt("boxLimit", boxLimit);
+    }
+
+    private void render() {
+        android.widget.ScrollView scroll = WorkbenchUi.scroll(this);
+        pane = new LinearLayout(this);
+        pane.setOrientation(LinearLayout.VERTICAL);
+        int pad = WorkbenchUi.dp(this, 16);
+        pane.setPadding(pad, pad, pad, pad);
+        scroll.addView(pane);
+        setContentView(scroll);
+        pane.addView(WorkbenchUi.section(this, "Glass Recover"));
+        if (!status.isEmpty()) note(status);
+        if (busy) {
+            button("Cancel", () -> {
+                stopped = true;
+                status = "Cancelling…";
+                render();
+            });
+            return;
+        }
+        button("Choose damaged files (" + sources.size() + ")", () -> pick(SOURCE));
+        button("Choose reference files (" + refs.size() + ")", () -> pick(REFERENCES));
+        if (!refs.isEmpty()) button("Clear references", () -> { refs.clear(); render(); });
+        EditText limit = number("Maximum top-level boxes", boxLimit);
+        note("Top-level boxes per file, subject to a shared project budget of 131,072 rows. A box-limit stop leaves the remaining bytes unexamined.");
+        button("Reset box limit", () -> limit.setText(Integer.toString(RecoveryProbe.DEFAULT_BOX_LIMIT)));
+        if (!sources.isEmpty()) button("Analyze sources and references", () -> {
+            try {
+                int value = Integer.parseInt(limit.getText().toString());
+                if (value < 1 || value > RecoveryProbe.MAX_BOX_LIMIT)
+                    throw new IllegalArgumentException("Enter a box limit from 1 to " + RecoveryProbe.MAX_BOX_LIMIT);
+                boxLimit = value;
+                analyze();
+            } catch (IllegalArgumentException error) {
+                limit.setError(error.getMessage());
+            }
+        });
+        if (report == null) return;
+        try {
+            JSONArray damaged = report.getJSONArray("damaged");
+            pane.addView(WorkbenchUi.section(this, "Analysis"));
+            for (int i = 0; i < damaged.length(); i++) {
+                int index = i;
+                JSONObject row = damaged.getJSONObject(i);
+                button(row.getString("name"), () -> {
+                    selectedSource = index;
+                    boxPage = audioPage = 0;
+                    offset = 0;
+                    length = owned.get(index) == null ? 0 : Math.min(owned.get(index).size, FileRange.MAX_OPERATION_BYTES);
+                    render();
+                });
+            }
+            JSONObject row = damaged.getJSONObject(selectedSource);
+            note(row.getString("name") + "\nSHA-256 " + row.optString("sha256", "unavailable"));
+            if (row.has("error")) note(row.getString("error"));
+            if (row.has("metadataStatus")) note(row.getString("metadataStatus"));
+            ReferencePlan.Facts observed = facts(row);
+            if (observed.codec != null) note("Video codec " + observed.codec);
+            if (observed.width != null && observed.height != null)
+                note("Video size " + observed.width + " × " + observed.height + " px");
+            if (observed.audioCodec != null) note("Audio codec " + observed.audioCodec);
+            JSONObject scan = row.optJSONObject("structure");
+            if (scan != null) showBoxes(scan);
+            JSONArray ranking = row.optJSONArray("referenceOrder");
+            if (ranking != null && ranking.length() > 0) {
+                pane.addView(WorkbenchUi.section(this, "Reference order"));
+                for (int i = 0; i < ranking.length(); i++) {
+                    JSONObject candidate = ranking.getJSONObject(i);
+                    JSONObject ref = report.getJSONArray("references")
+                            .getJSONObject(candidate.getInt("referenceIndex"));
+                    note(candidate.getString("name") + " · score " + candidate.getInt("score")
+                            + "\n" + candidate.getJSONArray("reasons").join(", ")
+                            + "\nSHA-256 " + ref.optString("sha256", "unavailable"));
+                    if (ref.has("error")) note(ref.getString("error"));
+                    if (ref.has("metadataStatus")) note(ref.getString("metadataStatus"));
+                }
+            }
+            InputSnapshot input = owned.get(selectedSource);
+            if (input != null) {
+                pane.addView(WorkbenchUi.section(this, "Recover source bytes"));
+                button("Find embedded files in Gallerize", () -> startActivity(
+                        new Intent(this, GallerizeActivity.class)
+                                .putExtra("path", input.file.getAbsolutePath())
+                                .putExtra("name", row.optString("name"))
+                                .putExtra("sha256", input.sha256).putExtra("sourceSize", input.size)));
+                if (scan != null && scan.optBoolean("relocatableFragments")) {
+                    showFragmentTrials(input, ranking);
+                }
+                note("Inspect carved files, hexadecimal bytes and entropy in Gallerize. Export a range here to preserve exact bytes, including incomplete media payloads.");
+                EditText start = number("Physical offset in bytes", offset);
+                button("Reset offset", () -> start.setText("0"));
+                EditText count = number("Length in bytes", length);
+                button("Reset length", () -> count.setText(Long.toString(Math.min(input.size, FileRange.MAX_OPERATION_BYTES))));
+                button("Export exact range", () -> {
+                    try {
+                        offset = Long.parseLong(start.getText().toString());
+                        length = Long.parseLong(count.getText().toString());
+                        FileRange range = new FileRange(input.size, offset, length);
+                        range.requireOperationBudget();
+                        prepare(() -> PreparedExport.range(directory,
+                                "source-" + (selectedSource + 1) + "-" + range.offset + "-"
+                                        + range.length + ".bin",
+                                input.file, range, () -> stopped));
+                    } catch (Exception error) {
+                        count.setError(error.getMessage());
+                    }
+                });
+                showAudioRuns(row);
+                EditText minimum = number("Minimum adjacent ADTS frames", minimumAudioFrames);
+                button("Reset minimum ADTS frames", () ->
+                        minimum.setText(Integer.toString(AdtsScan.DEFAULT_MIN_FRAMES)));
+                note("AAC/ADTS scanning searches the selected byte range across gaps, up to 256 MiB per pass. Adjacent matching headers support each candidate. Decoding and CRC verification are separate checks.");
+                JSONArray audioHistory = row.optJSONArray("adtsScans");
+                if (audioHistory == null || audioHistory.length() < 8) button("Scan range for AAC/ADTS", () -> {
+                    try {
+                        FileRange range = new FileRange(input.size,
+                                Long.parseLong(start.getText().toString()),
+                                Long.parseLong(count.getText().toString()));
+                        range.requireOperationBudget();
+                        int frames = Integer.parseInt(minimum.getText().toString());
+                        if (frames < 2 || frames > AdtsScan.MAX_MIN_FRAMES)
+                            throw new IllegalArgumentException("Enter 2–" + AdtsScan.MAX_MIN_FRAMES + " frames");
+                        minimumAudioFrames = frames;
+                        offset = range.offset;
+                        length = range.length;
+                        scanAudio(input, range, frames, row);
+                    } catch (Exception error) {
+                        minimum.setError(error.getMessage());
+                    }
+                });
+                else note("Eight AAC/ADTS scans are retained for this analysis. Export the report before starting a fresh analysis.");
+
+            }
+            button("Export analysis JSON", () -> prepare(() -> PreparedExport.stream(directory,
+                    "glass-recover-analysis.json", "application/json",
+                    writer -> EvidenceJson.write(writer, report, () -> stopped), () -> stopped)));
+        } catch (Exception error) {
+            note(error.toString());
+        }
+    }
+
+    private void scanAudio(InputSnapshot input, FileRange range, int frames, JSONObject row) {
+        start("Scanning range for AAC/ADTS…", () -> {
+            JSONObject result;
+            try (BinaryWorkerClient worker = new BinaryWorkerClient(this, "recovery-adts")) {
+                result = new JSONObject(worker.scanAdts(input.file, range.offset, range.length,
+                        frames, () -> stopped));
+            }
+            return () -> {
+                if (stopped) return;
+                try {
+                    JSONArray history = row.optJSONArray("adtsScans");
+                    if (history == null) history = new JSONArray();
+                    history.put(result);
+                    row.put("adtsScans", history);
+                    audioPage = 0;
+                    status = result.optBoolean("ok") ? "AAC/ADTS scan captured."
+                            : result.optString("error", "AAC/ADTS scan failed.");
+                } catch (org.json.JSONException error) {
+                    status = error.toString();
+                }
+            };
+        });
+    }
+
+    private void showAudioRuns(JSONObject row) throws Exception {
+        JSONArray history = row.optJSONArray("adtsScans");
+        if (history == null || history.length() == 0) return;
+        JSONObject scan = history.getJSONObject(history.length() - 1);
+        JSONArray runs = scan.optJSONArray("runs");
+        if (runs == null) return;
+        note(runs.length() + " audio candidates · " + scan.optString("stop")
+                + " at byte " + scan.optLong("stopOffset"));
+        int first = audioPage * 12;
+        for (int i = first; i < Math.min(first + 12, runs.length()); i++) {
+            JSONObject run = runs.getJSONObject(i);
+            long start = run.getLong("offset"), bytes = run.getLong("length");
+            button("Select " + run.getLong("frames") + " ADTS frames at " + start
+                    + " · " + run.getInt("sampleRateHz") + " Hz", () -> {
+                offset = start;
+                length = bytes;
+                render();
+            });
+        }
+        if (audioPage > 0) button("Previous audio candidates", () -> { audioPage--; render(); });
+        if (first + 12 < runs.length()) button("Next audio candidates", () -> { audioPage++; render(); });
+    }
+
+    private void showFragmentTrials(InputSnapshot source, JSONArray ranking) throws Exception {
+        JSONArray references = report.getJSONArray("references");
+        ArrayList<Integer> order = new ArrayList<>();
+        boolean hasCandidate = false;
+        note("These fragment pairs declare movie-fragment-relative offsets. A reference can supply initialization bytes. Track compatibility and timestamps remain hypotheses until decoded and compared.");
+        for (int i = 0; i < ranking.length(); i++) {
+            int index = ranking.getJSONObject(i).getInt("referenceIndex");
+            order.add(index);
+            JSONObject row = references.getJSONObject(index);
+            if (initializationBytes(row) == 0) continue;
+            hasCandidate = true;
+            button("Export fragment trial with " + row.getString("name"),
+                    () -> prepare(() -> fragmentTrials(source, references,
+                            Collections.singletonList(index))));
+        }
+        if (hasCandidate && order.size() > 1)
+            button("Export ranked fragment trials", () ->
+                    prepare(() -> fragmentTrials(source, references, order)));
+    }
+
+    private static long initializationBytes(JSONObject reference) {
+        JSONObject structure = reference.optJSONObject("structure");
+        return structure == null ? 0 : structure.optLong("initializationBytes");
+    }
+
+    private PreparedExport fragmentTrials(InputSnapshot source, JSONArray references,
+            List<Integer> order) throws Exception {
+        return PreparedExport.streamBytes(directory, "glass-recover-fragment-trials.zip",
+                "application/zip", out -> {
+                    JSONArray outcomes = new JSONArray();
+                    JSONObject manifest = new JSONObject().put("strategy", "prepend-fragment-initialization")
+                            .put("schemaVersion", 1).put("syntheticRestoration", false)
+                            .put("sourceSha256", source.sha256).put("sourceBytes", source.size)
+                            .put("outputBudgetBytes", FileRange.MAX_OPERATION_BYTES)
+                            .put("trialOrder", outcomes);
+                    Map<String, String> prefixOutputs = new HashMap<>();
+                    long remaining = FileRange.MAX_OPERATION_BYTES - 65536;
+                    try (ZipOutputStream zip = new ZipOutputStream(out)) {
+                        zip.setLevel(java.util.zip.Deflater.NO_COMPRESSION);
+                        for (int index : order) {
+                            EvidenceRows.check(() -> stopped);
+                            JSONObject row = references.getJSONObject(index);
+                            JSONObject outcome = new JSONObject().put("referenceIndex", index)
+                                    .put("referenceSha256", row.opt("sha256"));
+                            outcomes.put(outcome);
+                            long prefix = initializationBytes(row);
+                            if (prefix == 0) {
+                                outcome.put("status", "no-supported-initialization");
+                                continue;
+                            }
+                            if (prefix > FileRange.MAX_OPERATION_BYTES - 65536 - source.size) {
+                                outcome.put("status", "output-too-large");
+                                continue;
+                            }
+                            InputSnapshot captured = null;
+                            String prefixHash;
+                            try {
+                                captured = acquire(capturedReferences.get(index), row.getLong("size"));
+                                if (!row.getString("sha256").equals(captured.sha256))
+                                    throw new IOException("Reference changed since analysis");
+                                prefixHash = RangeAnalysis.inspect(captured.file,
+                                        new FileRange(captured.size, 0, prefix), () -> stopped).sha256;
+                            } catch (Exception error) {
+                                if (captured != null) captured.close();
+                                EvidenceRows.check(() -> stopped);
+                                outcome.put("status", "reference-error")
+                                        .put("error", error.getClass().getSimpleName() + ": " + error.getMessage());
+                                continue;
+                            }
+                            try (InputSnapshot reference = captured) {
+                                String previous = prefixOutputs.get(prefixHash);
+                                if (previous == null && prefix + source.size > remaining) {
+                                    outcome.put("status", "output-budget-exhausted");
+                                    continue;
+                                }
+                                String entry = previous == null
+                                        ? "trial-reference-" + (index + 1) + ".mp4" : previous;
+                                if (previous == null) {
+                                    writeFragmentTrial(zip, entry, reference, prefix, source);
+                                    remaining -= prefix + source.size;
+                                    prefixOutputs.put(prefixHash, entry);
+                                }
+                                outcome.put("status", previous == null ? "written" : "identical-output")
+                                        .put("entry", entry).put("decodeStatus", "unverified")
+                                        .put("initializationSha256", prefixHash)
+                                        .put("ranges", new JSONArray()
+                                                .put(fragmentRange("reference-initialization-hypothesis",
+                                                        reference.sha256, prefix, 0))
+                                                .put(fragmentRange("exact-damaged-source-bytes",
+                                                        source.sha256, source.size, prefix)));
+                            }
+                        }
+                        zip.putNextEntry(new ZipEntry("provenance.json"));
+                        zip.write(manifest.toString(2).getBytes(StandardCharsets.UTF_8));
+                        zip.closeEntry();
+                    }
+                }, () -> stopped);
+    }
+
+    private static JSONObject fragmentRange(String origin, String hash, long bytes, long outputOffset)
+            throws org.json.JSONException {
+        return new JSONObject().put("origin", origin).put("sha256", hash).put("sourceOffset", 0)
+                .put("length", bytes).put("outputOffset", outputOffset);
+    }
+
+    private void writeFragmentTrial(ZipOutputStream zip, String entry, InputSnapshot reference,
+            long prefix, InputSnapshot source) throws IOException {
+        try (FileInputStream referenceBytes = new FileInputStream(reference.file);
+                FileInputStream sourceBytes = new FileInputStream(source.file)) {
+            zip.putNextEntry(new ZipEntry(entry));
+            FragmentLayout.writeTrial(referenceBytes.getChannel(), reference.size,
+                    prefix, sourceBytes.getChannel(), source.size, zip, () -> stopped);
+            zip.closeEntry();
+        }
+    }
+
+    private void showBoxes(JSONObject scan) throws Exception {
+        if (!scan.getBoolean("ok")) {
+            note(scan.optString("error"));
+            return;
+        }
+        note(scan.getString("stop") + " at byte " + scan.getLong("stopOffset")
+                + " of " + scan.getLong("fileSize"));
+        note("These are top-level box-shaped ranges. Nested tables, packet boundaries and decodability need separate verification.");
+        if (scan.has("boxLimit")) note("Effective box limit " + scan.getInt("boxLimit"));
+        if (scan.optBoolean("mediaWithoutObservedMovieBox"))
+            note("Media data is visible without a complete top-level movie box in the observed range.");
+        JSONArray boxes = scan.getJSONArray("boxes");
+        int first = boxPage * 32;
+        for (int i = first; i < Math.min(first + 32, boxes.length()); i++) {
+            JSONObject box = boxes.getJSONObject(i);
+            long start = box.getLong("offset"), available = box.getLong("availableSize");
+            note(box.getString("type") + " at " + start + " · " + available + " of "
+                    + box.getLong("declaredSize") + " bytes");
+            if (box.getString("type").equals("mdat")) {
+                int header = box.getInt("headerSize");
+                button("Select stored media payload at " + (start + header), () -> {
+                    offset = start + header;
+                    length = available - header;
+                    render();
+                });
+            }
+        }
+        if (boxPage > 0) button("Previous boxes", () -> { boxPage--; render(); });
+        if (first + 32 < boxes.length()) button("Next boxes", () -> { boxPage++; render(); });
+    }
+
+    private EditText number(String label, long value) {
+        EditText view = new EditText(this);
+        view.setInputType(InputType.TYPE_CLASS_NUMBER);
+        view.setContentDescription(label);
+        note(label);
+        view.setText(Long.toString(value));
+        pane.addView(view);
+        return view;
+    }
+
+    private void note(String text) { pane.addView(WorkbenchUi.prose(this, text)); }
+
+    private void button(String label, Runnable action) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setOnClickListener(view -> action.run());
+        pane.addView(button);
+    }
+
+    private void pick(int request) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        startActivityForResult(intent, request);
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == EXPORT) {
+            PreparedExport staged = export;
+            export = null;
+            if (staged == null) return;
+            if (result != RESULT_OK || data == null || data.getData() == null) {
+                staged.discard();
+                return;
+            }
+            Uri target = data.getData();
+            if (sources.contains(target) || refs.contains(target) || capturedSources.contains(target)
+                    || capturedReferences.contains(target)) {
+                staged.discard();
+                status = "Choose a new document for the export.";
+                render();
+                return;
+            }
+            start("Writing export…", () -> {
+                try (OutputStream out = getContentResolver().openOutputStream(target, "wt")) {
+                    if (out == null) throw new IOException("Export destination is unavailable");
+                    staged.copyTo(out, () -> stopped);
+                } finally {
+                    staged.discard();
+                }
+                return () -> status = "Export written.";
+            });
+            return;
+        }
+        if ((request != SOURCE && request != REFERENCES) || result != RESULT_OK || data == null) return;
+        ArrayList<Uri> selected = new ArrayList<>();
+        ClipData clip = data.getClipData();
+        if (clip != null) {
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                Uri uri = clip.getItemAt(i).getUri();
+                if (uri != null && !selected.contains(uri)) selected.add(uri);
+            }
+        } else if (data.getData() != null) selected.add(data.getData());
+        int maximum = request == SOURCE ? MAX_SOURCES : MAX_REFERENCES;
+        if (selected.size() > maximum) {
+            status = "Select at most " + maximum + " files for this role.";
+        } else if (!selected.isEmpty()) {
+            ArrayList<Uri> destination = request == SOURCE ? sources : refs;
+            destination.clear();
+            destination.addAll(selected);
+            status = "Selection updated. Analyze to capture these inputs.";
+        }
+        render();
+    }
+
+    private void analyze() {
+        List<Uri> damaged = new ArrayList<>(sources), references = new ArrayList<>(refs);
+        int requestedLimit = boxLimit;
+        int limit = Math.min(requestedLimit, PROJECT_BOX_BUDGET / (damaged.size() + references.size()));
+        start("Capturing and analyzing selected files…", () -> {
+            ArrayList<InputSnapshot> captured = new ArrayList<>();
+            boolean published = false;
+            try {
+                JSONArray referenceRows = new JSONArray(), sourceRows = new JSONArray();
+                ArrayList<ReferencePlan.Candidate> candidates = new ArrayList<>();
+                long remaining = SNAPSHOT_BUDGET;
+                for (Uri uri : references) {
+                    try (InputSnapshot input = acquire(uri, remaining)) {
+                        JSONObject row = analyzeInput(uri, input, limit);
+                        candidates.add(new ReferencePlan.Candidate(Integer.toString(referenceRows.length()), facts(row)));
+                        referenceRows.put(row);
+                    } catch (Exception error) {
+                        EvidenceRows.check(() -> stopped);
+                        candidates.add(new ReferencePlan.Candidate(Integer.toString(referenceRows.length()), facts(new JSONObject())));
+                        referenceRows.put(new JSONObject().put("name", name(uri)).put("error", error.toString()));
+                    }
+                }
+                for (Uri uri : damaged) {
+                    InputSnapshot input = null;
+                    JSONObject row;
+                    try {
+                        input = acquire(uri, remaining);
+                        captured.add(input);
+                        remaining -= input.size;
+                        row = analyzeInput(uri, input, limit);
+                    } catch (Exception error) {
+                        EvidenceRows.check(() -> stopped);
+                        if (input == null) captured.add(null);
+                        row = new JSONObject().put("name", name(uri)).put("error", error.toString());
+                        if (input != null) row.put("sha256", input.sha256).put("size", input.size);
+                    }
+                    JSONArray order = new JSONArray();
+                    for (ReferencePlan.Ranked candidate : ReferencePlan.rank(facts(row), candidates)) {
+                        int index = Integer.parseInt(candidate.candidate.id);
+                        order.put(new JSONObject().put("referenceIndex", index)
+                                .put("name", referenceRows.getJSONObject(index).getString("name"))
+                                .put("score", candidate.score).put("reasons", new JSONArray(candidate.reasons)));
+                    }
+                    row.put("referenceOrder", order);
+                    sourceRows.put(row);
+                }
+                JSONObject completed = new JSONObject().put("schema", "org.diemobile.glass-recover")
+                        .put("schemaVersion", 1).put("requestedBoxLimit", requestedLimit)
+                        .put("effectiveBoxLimit", limit).put("projectBoxBudget", PROJECT_BOX_BUDGET)
+                        .put("snapshotBudgetBytes", SNAPSHOT_BUDGET)
+                        .put("damaged", sourceRows).put("references", referenceRows);
+                EvidenceRows.check(() -> stopped);
+                published = true;
+                return () -> {
+                    if (stopped) {
+                        closeAll(captured);
+                        if (isDestroyed()) directory.delete();
+                        return;
+                    }
+                    closeAll(owned);
+                    owned.clear();
+                    owned.addAll(captured);
+                    report = completed;
+                    capturedSources = damaged;
+                    capturedReferences = references;
+                    selectedSource = boxPage = audioPage = 0;
+                    offset = 0;
+                    length = owned.get(0) == null ? 0 : Math.min(owned.get(0).size, FileRange.MAX_OPERATION_BYTES);
+                    status = "Analysis captured.";
+                };
+            } finally {
+                if (!published) closeAll(captured);
+            }
+        });
+    }
+
+    private JSONObject analyzeInput(Uri uri, InputSnapshot input, int limit) throws Exception {
+        JSONObject row = new JSONObject().put("name", name(uri)).put("size", input.size)
+                .put("sha256", input.sha256);
+        try (BinaryWorkerClient worker = new BinaryWorkerClient(this, "recovery")) {
+            row.put("structure", new JSONObject(worker.scanRecovery(input.file, limit, () -> stopped)));
+        } catch (Exception error) {
+            EvidenceRows.check(() -> stopped);
+            row.put("error", error.toString());
+        }
+        if (input.size > MpvDocument.MAX_INPUT_BYTES) {
+            return row.put("metadataStatus", "Input exceeds the existing MPV metadata budget");
+        }
+        try (BinaryWorkerClient worker = new BinaryWorkerClient(this, "mpv")) {
+            JSONObject metadata = new JSONObject(worker.scan(input.file, () -> stopped));
+            JSONObject observed = new JSONObject();
+            JSONArray properties = metadata.optJSONArray("properties");
+            if (metadata.optBoolean("ok") && properties != null) {
+                List<String> fields = Arrays.asList("video-codec", "audio-codec", "width", "height", "track-list");
+                for (int i = 0; i < properties.length(); i++) {
+                    JSONObject property = properties.getJSONObject(i);
+                    String key = property.getString("name");
+                    if (fields.contains(key)) {
+                        if (property.toString().length() <= 256 * 1024) observed.put(key, property);
+                        else observed.put(key, new JSONObject().put("status", "omitted-by-budget"));
+                    }
+                }
+                row.put("metadata", observed);
+            } else row.put("metadataStatus", metadata.optString("error", "No media metadata"));
+        } catch (Exception error) {
+            EvidenceRows.check(() -> stopped);
+            row.put("metadataStatus", error.toString());
+        }
+        return row;
+    }
+
+    private static JSONObject node(JSONObject row, String name) {
+        JSONObject metadata = row.optJSONObject("metadata");
+        JSONObject property = metadata == null ? null : metadata.optJSONObject(name);
+        JSONObject value = property == null ? null : property.optJSONObject("node");
+        return value == null ? new JSONObject() : value;
+    }
+
+    private static String codec(JSONObject row, String property) {
+        Object value = node(row, property).opt("value");
+        return value instanceof String && !((String) value).isEmpty() ? (String) value : null;
+    }
+
+    private static ReferencePlan.Facts facts(JSONObject row) {
+        int width = node(row, "width").optInt("value"), height = node(row, "height").optInt("value");
+        return new ReferencePlan.Facts(codec(row, "video-codec"),
+                null, null, codec(row, "audio-codec"),
+                width > 0 ? width : null, height > 0 ? height : null);
+    }
+
+    private String name(Uri uri) {
+        try (android.database.Cursor cursor = getContentResolver().query(uri,
+                new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) return cursor.getString(0);
+        } catch (RuntimeException ignored) {
+            // Provider file names are optional.
+        }
+        return "Selected document";
+    }
+
+    private InputSnapshot acquire(Uri uri, long maximum) throws Exception {
+        try (InputStream stream = getContentResolver().openInputStream(uri)) {
+            if (stream == null) throw new IOException("Selected document is unavailable");
+            return InputSnapshot.acquire(stream, directory, maximum, () -> stopped);
+        }
+    }
+
+    private interface Operation { Runnable run() throws Exception; }
+
+    private void start(String label, Operation operation) {
+        busy = true;
+        stopped = false;
+        status = label;
+        render();
+        tasks.execute(() -> {
+            Runnable completion;
+            try {
+                completion = operation.run();
+            } catch (Exception failure) {
+                completion = () -> status = stopped ? "Cancelled." : failure.toString();
+            }
+            Runnable result = completion;
+            runOnUiThread(() -> {
+                busy = false;
+                if (stopped) status = "Cancelled.";
+                result.run();
+                if (!isDestroyed()) render();
+            });
+        });
+    }
+
+    private interface ExportOperation { PreparedExport run() throws Exception; }
+
+    private void prepare(ExportOperation operation) {
+        start("Preparing export…", () -> {
+            PreparedExport staged = operation.run();
+            return () -> {
+                if (stopped || isDestroyed()) {
+                    staged.discard();
+                    if (isDestroyed()) directory.delete();
+                    return;
+                }
+                export = staged;
+                status = "Export ready.";
+                startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE).setType(staged.mime)
+                        .putExtra(Intent.EXTRA_TITLE, staged.name), EXPORT);
+            };
+        });
+    }
+
+    private static void closeAll(List<InputSnapshot> inputs) {
+        for (InputSnapshot input : inputs) if (input != null) input.close();
+    }
+
+    @Override protected void onDestroy() {
+        stopped = true;
+        if (export != null) export.discard();
+        tasks.execute(() -> {
+            closeAll(owned);
+            if (directory != null) directory.delete();
+        });
+        tasks.shutdown();
+        super.onDestroy();
+    }
+}

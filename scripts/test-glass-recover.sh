@@ -1,0 +1,66 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+set -eu
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+javac --release 11 -d "$tmp" app/src/main/java/org/diemobile/recovery/*.java tests/RecoveryTest.java tests/FragmentRecoveryTest.java tests/AdtsRecoveryTest.java
+if command -v ffmpeg >/dev/null && command -v python3 >/dev/null; then
+  ffmpeg -v error -f lavfi -i 'color=blue:s=64x64:r=5:d=1' -c:v mpeg4 "$tmp/healthy.mp4"
+  python3 - "$tmp/healthy.mp4" "$tmp/broken.mp4" <<'PY'
+import sys, struct
+b=open(sys.argv[1],'rb').read(); p=0
+while p+8<=len(b):
+    n,t=struct.unpack_from('>I4s',b,p)
+    assert n>=8 and p+n<=len(b)
+    if t==b'moov':
+        open(sys.argv[2],'wb').write(b[:p]+b[p+n:]); break
+    p+=n
+else: raise RuntimeError('missing moov')
+PY
+  java -cp "$tmp" org.diemobile.recovery.RecoveryTest "$tmp/healthy.mp4" "$tmp/broken.mp4"
+  for color in red green; do
+    ffmpeg -v error -f lavfi -i "color=${color}:s=64x64:r=5:d=2" -c:v mpeg4 -g 5 \
+      -movflags +empty_moov+frag_keyframe+default_base_moof+skip_trailer "$tmp/$color.mp4"
+  done
+  python3 - "$tmp" <<'PYTEST'
+import pathlib, struct, sys
+root = pathlib.Path(sys.argv[1])
+full = (root / "green.mp4").read_bytes()
+offset = 0
+while full[offset + 4:offset + 8] != b"moof":
+    offset += struct.unpack_from(">I", full, offset)[0]
+source = full[offset:]
+(root / "fragments.bin").write_bytes(source)
+bad = bytearray(source)
+tfhd = bad.index(b"tfhd")
+bad[tfhd + 5] &= ~2  # Clear default-base-is-moof in the real fragment.
+(root / "invalid.bin").write_bytes(bad)
+PYTEST
+  sha256sum "$tmp/red.mp4" "$tmp/fragments.bin" > "$tmp/source.sha256"
+  java -cp "$tmp" org.diemobile.recovery.FragmentRecoveryTest "$tmp/red.mp4" \
+    "$tmp/fragments.bin" "$tmp/invalid.bin" "$tmp/recovered.mp4"
+  sha256sum -c "$tmp/source.sha256"
+  for file in green recovered; do
+    ffmpeg -v error -xerror -i "$tmp/$file.mp4" -map 0:v:0 -f framemd5 "$tmp/$file.frames"
+  done
+  test "$(grep -c '^0,' "$tmp/green.frames")" -eq 10
+  cmp "$tmp/green.frames" "$tmp/recovered.frames"
+  echo 'PASS: all 10 fragment trial frame hashes and timestamps match the original'
+
+  ffmpeg -v error -f lavfi -i 'sine=f=440:r=48000:d=1' -c:a aac -f adts "$tmp/original.aac"
+  python3 - "$tmp" <<'PYAUDIO'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+audio = (root / "original.aac").read_bytes()
+(root / "damaged-audio.bin").write_bytes(bytes(65534) + audio + bytes(19) + audio[:-1])
+PYAUDIO
+  java -cp "$tmp" org.diemobile.recovery.AdtsRecoveryTest "$tmp/original.aac" \
+    "$tmp/damaged-audio.bin" "$tmp/recovered.aac"
+  cmp "$tmp/original.aac" "$tmp/recovered.aac"
+  ffmpeg -v error -xerror -i "$tmp/recovered.aac" -f null -
+  echo 'PASS: AAC exact bytes recovered across a gap and complete frames retained before truncation'
+
+else
+  java -cp "$tmp" org.diemobile.recovery.RecoveryTest
+fi

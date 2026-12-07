@@ -24,6 +24,7 @@ CHECKS = {
     "aliased-cache-bzip2-session-and-exact-large-file",
     "captured-analysis-limits-and-private-diagnostics",
     "isolated-photorec-large-mpeg-pack-retention",
+    "isolated-recovery-truncated-media-range",
 }
 MAX_REPORT_BYTES = 64 * 1024 * 1024
 REPORT_READ_ATTEMPTS = 3

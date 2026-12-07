@@ -31,7 +31,9 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner {
                 && !engine.equals("mpv")
                 && !engine.equals("resources")
                 && !engine.equals("hashes")
-                && !engine.equals("archive"))
+                && !engine.equals("archive")
+                && !engine.equals("recovery")
+                && !engine.equals("recovery-adts"))
             throw new IllegalArgumentException("Unknown binary worker engine");
         this.context = context.getApplicationContext();
         this.engine = engine;
@@ -40,6 +42,19 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner {
     @Override
     public String scan(File input, BooleanSupplier stop) throws Exception {
         return request(input, null, 0, input.length(), -1, stop);
+    }
+
+    String scanRecovery(File input, int boxLimit, BooleanSupplier stop) throws Exception {
+        if (!engine.equals("recovery"))
+            throw new IOException("Structural analysis requires the recovery worker");
+        return request(input, null, 0, input.length(), boxLimit, stop);
+    }
+
+    String scanAdts(File input, long offset, long length, int minimum, BooleanSupplier stop)
+            throws Exception {
+        if (!engine.equals("recovery-adts"))
+            throw new IOException("ADTS analysis requires the ADTS worker");
+        return request(input, null, offset, length, minimum, stop);
     }
 
     @Override
