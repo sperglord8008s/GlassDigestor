@@ -35,6 +35,7 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner {
                 && !engine.equals("recovery")
                 && !engine.equals("recovery-adts")
                 && !engine.equals("recovery-avc")
+                && !engine.equals(RecoveryProbe.CARVE_WORKER)
                 && !engine.equals(RecoveryDecodeEngine.WORKER))
             throw new IllegalArgumentException("Unknown binary worker engine");
         this.context = context.getApplicationContext();
@@ -71,6 +72,13 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner {
             throw new IOException("Recovery decoding requires the libav worker");
         range.requireCurrentLength(input.length());
         return request(input, null, range.offset, range.length, audio ? 0 : 1, stop);
+    }
+
+    String carveFragments(File input, FileRange range, BooleanSupplier stop) throws Exception {
+        if (!engine.equals(RecoveryProbe.CARVE_WORKER))
+            throw new IOException("Fragment carving requires the recovery worker");
+        range.requireCurrentLength(input.length());
+        return request(input, null, range.offset, range.length, -1, stop);
     }
 
     @Override

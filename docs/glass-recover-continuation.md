@@ -30,6 +30,14 @@ and [capability matrix](glass-recover-capabilities.md) define the remaining work
   selected AAC/ADTS and H.264 Annex B candidates in the isolated worker. It
   saves counters and the first failure with the candidate and preserves its
   exact encoded byte range for export.
+- `FragmentCarve` finds `moof` anchors without relying on the top-level box
+  chain. The scanner validates `tfhd` and `trun` addressing and sample extents.
+  It records up to 256 accepted pairs from a 64 MiB range and reports scan
+  limits and rejected anchors. `RecoveryCarveExport` stages an MP4 and source
+  map together. It preserves the fragments' order and stored timing. An
+  incomplete `mdat` may be shortened to its surviving samples when every
+  referenced sample is intact. A fragment with missing sample bytes is skipped.
+  The scanner requires moof-relative bases and sample sizes in `tfhd` or `trun`.
 - The runtime lab compiles the production worker sources and checks actual
   descriptor/UID behavior with a truncated mdat fixture.
 

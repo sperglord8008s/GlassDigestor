@@ -13,6 +13,7 @@ import android.widget.LinearLayout;
 
 import org.diemobile.recovery.ReferencePlan;
 import org.diemobile.recovery.AdtsScan;
+import org.diemobile.recovery.FragmentCarve;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -55,6 +56,7 @@ public final class RecoveryActivity extends Activity {
     private int boxLimit = RecoveryProbe.DEFAULT_BOX_LIMIT;
     private int selectedSource;
     private int boxPage, avcPage, audioPage, avcScanIndex = -1, audioScanIndex = -1;
+    private int fragmentScanIndex = -1;
     private int minimumAudioFrames = AdtsScan.DEFAULT_MIN_FRAMES;
     private String status = "";
     private long offset, length;
@@ -145,6 +147,7 @@ public final class RecoveryActivity extends Activity {
                     selectedSource = index;
                     boxPage = audioPage = avcPage = 0;
                     audioScanIndex = avcScanIndex = -1;
+                    fragmentScanIndex = -1;
                     offset = 0;
                     length = owned.get(index) == null ? 0 : Math.min(owned.get(index).size, FileRange.MAX_OPERATION_BYTES);
                     render();
@@ -208,6 +211,7 @@ public final class RecoveryActivity extends Activity {
                         count.setError(error.getMessage());
                     }
                 });
+                showFragmentCarving(row, input, start, count, ranking);
                 showAudioRuns(row, input);
                 EditText minimum = number("Minimum adjacent ADTS frames", minimumAudioFrames);
                 button("Reset minimum ADTS frames", () ->
@@ -253,6 +257,94 @@ public final class RecoveryActivity extends Activity {
         } catch (Exception error) {
             note(error.toString());
         }
+    }
+
+    private void showFragmentCarving(JSONObject row, InputSnapshot input, EditText start, EditText count,
+            JSONArray ranking) throws Exception {
+        pane.addView(WorkbenchUi.section(this, "Salvage fragmented MP4"));
+        note("Search across damaged box boundaries in a selected range up to 64 MiB. Export packs the fragments whose sample spans fit in the surviving bytes.");
+        JSONArray history = row.optJSONArray("fragmentCarves");
+        if (history == null || history.length() < MAX_SCAN_PASSES) {
+            button("Set length to carve limit", () -> {
+                try {
+                    long begin = Long.parseLong(start.getText().toString());
+                    if (begin < 0 || begin >= input.size) throw new IllegalArgumentException("Offset is outside the source");
+                    count.setText(Long.toString(Math.min(FragmentCarve.MAX_BYTES, input.size - begin)));
+                } catch (IllegalArgumentException error) {
+                    start.setError(error.getMessage());
+                }
+            });
+            button("Carve MP4 fragments in range", () -> {
+                try {
+                    long begin = Long.parseLong(start.getText().toString());
+                    FileRange range = new FileRange(input.size, begin, Long.parseLong(count.getText().toString()));
+                    if (range.length <= 0 || range.length > FragmentCarve.MAX_BYTES)
+                        throw new IllegalArgumentException("Select a range of 1 byte to 64 MiB");
+                    carveFragments(input, range, row);
+                } catch (IllegalArgumentException error) {
+                    count.setError(error.getMessage());
+                }
+            });
+        } else note("Eight fragment scans are retained. Export the report before starting a fresh analysis.");
+
+        if (history == null || history.length() == 0) return;
+        int selected = fragmentScanIndex < 0 ? history.length() - 1 : fragmentScanIndex;
+        JSONObject carve = history.getJSONObject(selected);
+        note("Fragment scan " + (selected + 1) + " of " + history.length());
+        if (selected > 0) button("Previous fragment scan", () -> { fragmentScanIndex = selected - 1; render(); });
+        if (selected + 1 < history.length())
+            button("Next fragment scan", () -> { fragmentScanIndex = selected + 1; render(); });
+        JSONArray pairs = carve.optJSONArray("pairs");
+        if (pairs == null) {
+            note(carve.optString("error", "Fragment results unavailable."));
+            return;
+        }
+        note(pairs.length() + " supported fragment pairs · " + carve.getInt("rejectedAnchors")
+                + " rejected anchors · " + carve.getString("stop") + " at byte " + carve.getLong("stopOffset"));
+        if (pairs.length() == 0) return;
+        note("The export keeps source order and stored timing. It can shorten an incomplete media-data box when all of its referenced samples survive. The ZIP includes the MP4 and its byte ranges.");
+        long sourcePrefix = RecoveryFragmentTrials.initializationBytes(row);
+        if (sourcePrefix > 0) button("Export salvaged MP4 with source initialization", () -> prepare(() ->
+                RecoveryCarveExport.prepare(directory, input, input, sourcePrefix, carve, () -> stopped)));
+        JSONArray references = report.getJSONArray("references");
+        boolean hasReference = false;
+        for (int i = 0; ranking != null && i < ranking.length(); i++) {
+            int index = ranking.getJSONObject(i).getInt("referenceIndex");
+            JSONObject reference = references.getJSONObject(index);
+            long prefix = RecoveryFragmentTrials.initializationBytes(reference);
+            if (prefix <= 0) continue;
+            hasReference = true;
+            button("Export salvage using " + reference.getString("name"), () -> prepare(() -> {
+                try (InputSnapshot captured = acquireReference(index, reference.getLong("size"))) {
+                    if (captured.size != reference.getLong("size") || !captured.sha256.equals(reference.getString("sha256")))
+                        throw new IOException("Reference changed since analysis");
+                    return RecoveryCarveExport.prepare(directory, input, captured, prefix, carve, () -> stopped);
+                }
+            }));
+        }
+        if (sourcePrefix == 0 && !hasReference)
+            note("Add a reference with a compatible fragmented MP4 initialization and analyze again to export the video.");
+    }
+
+    private void carveFragments(InputSnapshot input, FileRange range, JSONObject row) {
+        offset = range.offset;
+        length = range.length;
+        start("Carving fragmented MP4…", () -> {
+            JSONObject result;
+            try (BinaryWorkerClient worker = new BinaryWorkerClient(this, RecoveryProbe.CARVE_WORKER)) {
+                result = new JSONObject(worker.carveFragments(input.file, range, () -> stopped));
+            }
+            if (result.optBoolean("ok") && (result.getLong("offset") != range.offset
+                    || result.getLong("length") != range.length || result.getLong("fileSize") != input.size))
+                throw new IOException("Fragment carve report differs from the selected range");
+            String saved = recordScan(row, "fragmentCarves", result, 0);
+            return () -> {
+                fragmentScanIndex = -1;
+                status = result.optBoolean("ok") ? "Fragment scan captured."
+                        : result.optString("error", "Fragment carving failed.");
+                showCheckpointStatus(saved);
+            };
+        });
     }
 
     private void scanAvc(InputSnapshot input, FileRange range, JSONObject row, int previousPass) {
@@ -813,6 +905,7 @@ public final class RecoveryActivity extends Activity {
         capturedReferences = references;
         selectedSource = boxPage = audioPage = avcPage = 0;
         audioScanIndex = avcScanIndex = -1;
+        fragmentScanIndex = -1;
         offset = 0;
         length = owned.get(0) == null ? 0 : Math.min(owned.get(0).size, FileRange.MAX_OPERATION_BYTES);
     }

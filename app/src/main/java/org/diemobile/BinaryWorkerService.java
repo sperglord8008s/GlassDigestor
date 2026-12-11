@@ -79,6 +79,7 @@ public final class BinaryWorkerService extends Service {
                                                                     && !engine.equals("recovery")
                                                                     && !engine.equals("recovery-adts")
                                                                     && !engine.equals("recovery-avc")
+                                                                    && !engine.equals(RecoveryProbe.CARVE_WORKER)
                                                                     && !engine.equals(RecoveryDecodeEngine.WORKER)
                                                             ? "Unsupported worker engine"
                                                             : activeRequest != null
@@ -182,7 +183,7 @@ public final class BinaryWorkerService extends Service {
                         throw new IOException("FFmpeg recovery decoder unavailable: " + RecoveryDecodeEngine.ERROR);
                     result = RecoveryDecodeEngine.decodeFd(source.getFd(), offset, length, member == 0);
                 } else if (engine.equals("recovery") || engine.equals("recovery-adts")
-                        || engine.equals("recovery-avc")) {
+                        || engine.equals("recovery-avc") || engine.equals(RecoveryProbe.CARVE_WORKER)) {
                     long deadline = SystemClock.elapsedRealtime() + 25000;
                     try (ParcelFileDescriptor.AutoCloseInputStream reader =
                             new ParcelFileDescriptor.AutoCloseInputStream(
@@ -195,6 +196,10 @@ public final class BinaryWorkerService extends Service {
                             case "recovery-avc":
                                 result = RecoveryProbe.avc(reader.getChannel(), offset, length,
                                         () -> request.paused || SystemClock.elapsedRealtime() > deadline);
+                                break;
+                            case RecoveryProbe.CARVE_WORKER:
+                                result = RecoveryProbe.fragments(reader.getChannel(), offset, length,
+                                        () -> SystemClock.elapsedRealtime() > deadline);
                                 break;
                             default:
                                 result = RecoveryProbe.scan(reader.getChannel(), member,

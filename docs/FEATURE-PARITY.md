@@ -155,6 +155,10 @@ decoding. Candidate reports keep codec output counts, selected-range coverage
 and partial results with the first failure. Container remuxing and ARM64
 device verification are open.
 
+Fragment carving can recover sample-complete fMP4 pairs across broken box
+boundaries. It repairs an incomplete `mdat` header when the sample extents all
+survive and exports the derivative with a physical byte map.
+
 See the [implementation checklist](glass-recover-checklist.md),
 [capability matrix](glass-recover-capabilities.md) and
 [continuation](glass-recover-continuation.md) for the dedicated feature branch.

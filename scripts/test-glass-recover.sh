@@ -36,6 +36,19 @@ bad = bytearray(source)
 tfhd = bad.index(b"tfhd")
 bad[tfhd + 5] &= ~2  # Clear default-base-is-moof in the real fragment.
 (root / "invalid.bin").write_bytes(bad)
+boxes = []
+start = offset
+while start < len(full):
+    n, kind = struct.unpack_from(">I4s", full, start)
+    boxes.append((start, n, kind))
+    start += n
+assert [kind for _, _, kind in boxes] == [b"moof", b"mdat", b"moof", b"mdat"]
+second_moof, last_mdat = boxes[2][0], boxes[3][0]
+tail = bytearray(full[second_moof:])
+struct.pack_into(">I", tail, last_mdat - second_moof, boxes[3][1] + 4096)
+false_anchor = struct.pack(">I4sI4s", 8, b"moof", 8, b"free")
+(root / "corrupt-fragments.mp4").write_bytes(full[:second_moof] + b"\xff" * 23 + false_anchor + tail + b"lost padding")
+(root / "missing-sample.mp4").write_bytes(full[:-1])
 PYTEST
   sha256sum "$tmp/red.mp4" "$tmp/fragments.bin" > "$tmp/source.sha256"
   java -cp "$tmp" org.diemobile.recovery.FragmentRecoveryTest "$tmp/red.mp4" \
@@ -43,16 +56,20 @@ PYTEST
   source scripts/test-dependencies.sh
   load_json_test_dependency "$tmp"
   javac --release 11 -cp "$tmp:$json_test_jar" -d "$tmp" \
-    app/src/main/java/org/diemobile/{Inspector,InputSnapshot,FileRange,RangeAnalysis,EvidenceRows,PreparedExport,RecoveryFragmentTrials}.java \
-    tests/FragmentTrialCheckpointTest.java
+    app/src/main/java/org/diemobile/{Inspector,InputSnapshot,FileRange,RangeAnalysis,EvidenceRows,PreparedExport,RecoveryProbe,RecoveryFragmentTrials,RecoveryCarveExport}.java \
+    tests/FragmentTrialCheckpointTest.java tests/FragmentCarveTest.java
   java -cp "$tmp:$json_test_jar" org.diemobile.FragmentTrialCheckpointTest "$tmp/red.mp4" \
     "$tmp/fragments.bin" "$tmp" "$tmp/recovered.mp4"
+  java -cp "$tmp:$json_test_jar" org.diemobile.FragmentCarveTest "$tmp"
   sha256sum -c "$tmp/source.sha256"
   for file in green recovered; do
     ffmpeg -v error -xerror -i "$tmp/$file.mp4" -map 0:v:0 -f framemd5 "$tmp/$file.frames"
   done
   test "$(grep -c '^0,' "$tmp/green.frames")" -eq 10
   cmp "$tmp/green.frames" "$tmp/recovered.frames"
+  ffmpeg -v error -xerror -i "$tmp/carved.mp4" -map 0:v:0 -f framemd5 "$tmp/carved.frames"
+  cmp "$tmp/green.frames" "$tmp/carved.frames"
+  echo 'PASS: fragment carving repairs the truncated mdat header and recovers all 10 original frames across a corrupted gap'
   echo 'PASS: all 10 fragment trial frame hashes and timestamps match the original'
   python3 scripts/compare-recovery-video.py "$tmp/green.mp4" "$tmp/recovered.mp4" "$tmp/red.mp4" > "$tmp/quality.json"
   python3 - "$tmp/quality.json" <<'PYQUALITY'

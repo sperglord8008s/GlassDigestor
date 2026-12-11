@@ -3,6 +3,7 @@ package org.diemobile;
 
 import org.diemobile.recovery.IsoBmffScan;
 import org.diemobile.recovery.FragmentLayout;
+import org.diemobile.recovery.FragmentCarve;
 import org.diemobile.recovery.AdtsScan;
 import org.diemobile.recovery.AnnexBScan;
 import org.json.JSONArray;
@@ -15,6 +16,7 @@ import java.util.function.BooleanSupplier;
 final class RecoveryProbe {
     static final int DEFAULT_BOX_LIMIT = 4096;
     static final int MAX_BOX_LIMIT = 65536;
+    static final String CARVE_WORKER = "recovery-fragments";
 
     static String scan(FileChannel input, int limit, BooleanSupplier cancelled) throws Exception {
         if (limit < 1 || limit > MAX_BOX_LIMIT)
@@ -67,5 +69,23 @@ final class RecoveryProbe {
         return new JSONObject().put("ok", true).put("strategy", "avc-annex-b")
                 .put("offset", offset).put("length", length).put("stopOffset", report.stopOffset)
                 .put("stop", report.stop.name()).put("runs", runs).toString();
+    }
+
+    static String fragments(FileChannel input, long offset, long length, BooleanSupplier cancelled)
+            throws Exception {
+        FragmentCarve.Report report = FragmentCarve.scan(input, offset, length, cancelled);
+        JSONArray pairs = new JSONArray();
+        for (FragmentCarve.Pair pair : report.pairs) {
+            pairs.put(new JSONObject().put("offset", pair.offset).put("moofBytes", pair.moofBytes)
+                    .put("mdatBytes", pair.mdatBytes).put("observedMdatBytes", pair.observedMdatBytes)
+                    .put("declaredMdatBytes", pair.declaredMdatBytes).put("mdatHeaderBytes", pair.mdatHeaderBytes)
+                    .put("samples", pair.samples));
+        }
+        return new JSONObject().put("ok", true).put("strategy", "fmp4-fragment-carve")
+                .put("offset", offset).put("length", length).put("fileSize", input.size())
+                .put("stop", report.stop.name()).put("stopOffset", report.stopOffset)
+                .put("examinedAnchors", report.examinedAnchors)
+                .put("rejectedAnchors", report.examinedAnchors - report.pairs.size())
+                .put("pairs", pairs).toString();
     }
 }

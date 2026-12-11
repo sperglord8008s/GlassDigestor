@@ -28,6 +28,9 @@ records the supported scope and validation boundaries.
   ordered batch export, explicit per-reference outcomes and exact deduplication.
 - [x] Save ranked fragment outcomes and private initialization prefixes per
   trial. Resume the remaining references or export the completed subset.
+- [x] Carve supported fragmented MP4 pairs across damaged box boundaries.
+  Validate stored sample spans and repair a short `mdat` size only when all
+  its declared samples survive. Export a derivative with physical provenance.
 - [x] Search selected arbitrary bytes for compatible ADTS frame runs across gaps.
 - [x] Recover exact H.264 Annex B candidates anchored by parameter sets and an
   IDR slice, retaining range-boundary uncertainty.
