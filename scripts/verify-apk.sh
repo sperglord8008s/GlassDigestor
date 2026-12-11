@@ -80,7 +80,7 @@ import sys
 import zipfile
 with zipfile.ZipFile(sys.argv[1]) as archive:
     names=[name for name in archive.namelist() if name.startswith('lib/') and name.endswith('.so')]
-    assert {'lib/arm64-v8a/libdiemobile.so','lib/arm64-v8a/libdiebinwalk.so','lib/arm64-v8a/libdiempv.so','lib/arm64-v8a/libdiehash.so','lib/arm64-v8a/libdiephotorec.so','lib/arm64-v8a/libdiearchive.so'} <= set(names), 'Required native engine library missing'
+    assert {'lib/arm64-v8a/libdiemobile.so','lib/arm64-v8a/libdiebinwalk.so','lib/arm64-v8a/libdiempv.so','lib/arm64-v8a/libdierecovery.so','lib/arm64-v8a/libdiehash.so','lib/arm64-v8a/libdiephotorec.so','lib/arm64-v8a/libdiearchive.so'} <= set(names), 'Required native engine library missing'
     for name in names:
         assert name.startswith('lib/arm64-v8a/'), 'Unexpected native ABI: '+name
         data=archive.read(name);header=data[:20]

@@ -26,6 +26,10 @@ and [capability matrix](glass-recover-capabilities.md) define the remaining work
   result from its verified prefix and the rehashed damaged source. Completed
   trials can export even if the reference grant has expired. Clearing or
   replacing the saved analysis removes its stored prefixes.
+- `RecoveryDecodeEngine` uses the pinned FFmpeg libraries to strictly decode
+  selected AAC/ADTS and H.264 Annex B candidates in the isolated worker. It
+  saves counters and the first failure with the candidate and preserves its
+  exact encoded byte range for export.
 - The runtime lab compiles the production worker sources and checks actual
   descriptor/UID behavior with a truncated mdat fixture.
 
@@ -37,6 +41,8 @@ after the 5 GiB boundary. The NIST disk image stays outside the repository.
 
 ```sh
 bash scripts/test-glass-recover.sh
+bash scripts/build-recovery-decode.sh host
+bash scripts/test-recovery-decode.sh
 bash scripts/test.sh
 bash scripts/test-nist-recovery.sh /path/to/L0_Video.dd.bz2 /new/results-directory
 ```
@@ -55,10 +61,10 @@ window focus. API 26 passed.
 
 ## Next implementation order
 
-1. Audit exact FFmpeg and Untrunc upstream commits, licenses, options and native
-   packaging. Build a descriptor-based libav bridge with explicit demuxers,
-   disabled external protocols, output budgets and bounded decoder diagnostics.
-   Verify decoded outputs and source ranges against independent FFmpeg oracles.
+1. Extend the descriptor-based libav bridge to remuxing and supported
+   containers. Audit exact Untrunc inputs, licenses and integration options
+   before packaging it. Compare remuxed and repaired outputs with independent
+   decode oracles.
 2. Extend resumable trials to the native decode and repair strategies. Hash
    snapshots and parameter sets, publish results atomically, retain partial
    outputs and errors, and support candidate exclusion and prioritization.
@@ -86,9 +92,9 @@ step passed independently in this workspace.
 
 The existing MPV source lock includes FFmpeg
 `094a2f8a2a5e7fa64736e067de224ce28fdf5979`. The existing runtime uses
-`--enable-gpl --enable-version3`. Investigate reusing this exact source for a
-separate libav recovery target with custom AVIO and reviewed protocol flags.
-The already packaged libmpv API supplies metadata rather than packet recovery.
+`--enable-gpl --enable-version3`. The strict recovery decoder uses that exact
+source for its public headers and the packaged libav libraries on Android.
+The adapter restricts demuxing, source reads and secondary protocol access.
 See [MPV source and runtime notes](../media-engine/README.md).
 
 Inspected the Untrunc fork at `80844ce6412488331c51c1a831cb6ca0ee073dde`.

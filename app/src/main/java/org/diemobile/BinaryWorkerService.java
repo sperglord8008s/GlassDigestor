@@ -79,6 +79,7 @@ public final class BinaryWorkerService extends Service {
                                                                     && !engine.equals("recovery")
                                                                     && !engine.equals("recovery-adts")
                                                                     && !engine.equals("recovery-avc")
+                                                                    && !engine.equals(RecoveryDecodeEngine.WORKER)
                                                             ? "Unsupported worker engine"
                                                             : activeRequest != null
                                                                     ? "Binary worker is already"
@@ -175,6 +176,11 @@ public final class BinaryWorkerService extends Service {
                                             offset,
                                             length,
                                             member);
+                } else if (engine.equals(RecoveryDecodeEngine.WORKER)) {
+                    if (member != 0 && member != 1) throw new IOException("Unsupported recovery decoder");
+                    if (!RecoveryDecodeEngine.AVAILABLE)
+                        throw new IOException("FFmpeg recovery decoder unavailable: " + RecoveryDecodeEngine.ERROR);
+                    result = RecoveryDecodeEngine.decodeFd(source.getFd(), offset, length, member == 0);
                 } else if (engine.equals("recovery") || engine.equals("recovery-adts")
                         || engine.equals("recovery-avc")) {
                     long deadline = SystemClock.elapsedRealtime() + 25000;

@@ -150,6 +150,11 @@ compatibility. Detailed build/test commands and current next steps stay in
 
 ## Glass Recover workbench
 
+AAC/ADTS and H.264 Annex B candidates support bounded isolated libav software
+decoding. Candidate reports keep codec output counts, selected-range coverage
+and partial results with the first failure. Container remuxing and ARM64
+device verification are open.
+
 See the [implementation checklist](glass-recover-checklist.md),
 [capability matrix](glass-recover-capabilities.md) and
 [continuation](glass-recover-continuation.md) for the dedicated feature branch.

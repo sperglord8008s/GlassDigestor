@@ -34,7 +34,8 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner {
                 && !engine.equals("archive")
                 && !engine.equals("recovery")
                 && !engine.equals("recovery-adts")
-                && !engine.equals("recovery-avc"))
+                && !engine.equals("recovery-avc")
+                && !engine.equals(RecoveryDecodeEngine.WORKER))
             throw new IllegalArgumentException("Unknown binary worker engine");
         this.context = context.getApplicationContext();
         this.engine = engine;
@@ -63,6 +64,13 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner {
         if (!engine.equals("recovery-avc"))
             throw new IOException("AVC analysis requires the Annex B worker");
         return request(input, null, offset, length, -1, stop, pause);
+    }
+
+    String decodeRecovery(File input, FileRange range, boolean audio, BooleanSupplier stop) throws Exception {
+        if (!engine.equals(RecoveryDecodeEngine.WORKER))
+            throw new IOException("Recovery decoding requires the libav worker");
+        range.requireCurrentLength(input.length());
+        return request(input, null, range.offset, range.length, audio ? 0 : 1, stop);
     }
 
     @Override

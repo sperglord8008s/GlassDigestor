@@ -314,6 +314,7 @@ public final class RecoveryActivity extends Activity {
                     () -> prepare(() -> PreparedExport.range(directory, "source-" + (selectedSource + 1)
                                     + "-avc-" + start + "-" + bytes + ".h264",
                             input.file, new FileRange(input.size, start, bytes), () -> stopped)));
+            showCandidateDecode(input, run, start, bytes, false);
         }
         if (avcPage > 0) button("Previous H.264 candidates", () -> { avcPage--; render(); });
         if (first + 12 < runs.length()) button("Next H.264 candidates", () -> { avcPage++; render(); });
@@ -407,9 +408,65 @@ public final class RecoveryActivity extends Activity {
                     PreparedExport.range(directory, "source-" + (selectedSource + 1)
                                     + "-adts-" + start + "-" + bytes + ".aac",
                             input.file, new FileRange(input.size, start, bytes), () -> stopped)));
+            showCandidateDecode(input, run, start, bytes, true);
         }
         if (audioPage > 0) button("Previous audio candidates", () -> { audioPage--; render(); });
         if (first + 12 < runs.length()) button("Next audio candidates", () -> { audioPage++; render(); });
+    }
+
+    private void showCandidateDecode(InputSnapshot input, JSONObject run, long start, long bytes,
+            boolean audio) {
+        if (bytes > RecoveryDecodeEngine.MAX_INPUT_BYTES) {
+            note("This candidate exceeds the 64 MiB strict decode limit.");
+            return;
+        }
+        JSONObject result = run.optJSONObject("strictDecode");
+        if (result != null) {
+            if (result.has("frames")) {
+                long frames = result.optLong("frames");
+                String decoded = audio ? result.optLong("audioSamplesPerChannel")
+                        + " samples per channel in " + frames + " frames" : frames + " video frames";
+                note("Strict decode " + result.optString("decodeStatus") + " · " + decoded);
+                if (result.optBoolean("layoutChanged")) note("The decoded stream layout changed within this range.");
+            }
+            if (!result.optBoolean("ok")) {
+                String stage = result.optString("failureStage").replace('-', ' ');
+                note(stage.isEmpty() ? result.optString("error") : stage + " · " + result.optString("error"));
+            }
+        }
+        button((result == null ? "Strictly decode bytes at " : "Run strict decode again at ") + start,
+                () -> decodeCandidate(input, run, new FileRange(input.size, start, bytes), audio));
+    }
+
+    private void decodeCandidate(InputSnapshot input, JSONObject run, FileRange range, boolean audio) {
+        start("Decoding selected " + (audio ? "AAC" : "H.264") + " bytes…", () -> {
+            JSONObject result;
+            try (BinaryWorkerClient worker = new BinaryWorkerClient(this, RecoveryDecodeEngine.WORKER)) {
+                result = new JSONObject(worker.decodeRecovery(input.file, range, audio, () -> stopped));
+            }
+            if (result.has("frames") && (range.offset != result.getLong("sourceOffset")
+                    || range.length != result.getLong("sourceBytes")
+                    || !(audio ? "aac" : "h264").equals(result.getString("decoder"))))
+                throw new IOException("Decode report differs from the selected range or codec");
+            EvidenceRows.check(() -> stopped);
+            JSONObject previous = run.optJSONObject("strictDecode");
+            run.put("strictDecode", result);
+            String saved = null;
+            try {
+                writeActiveCheckpoint();
+            } catch (java.io.InterruptedIOException cancelled) {
+                if (previous == null) run.remove("strictDecode");
+                else run.put("strictDecode", previous);
+                throw cancelled;
+            } catch (Exception failure) {
+                saved = failure.toString();
+            }
+            String checkpointFailure = saved;
+            return () -> {
+                status = "Strict decode result captured.";
+                showCheckpointStatus(checkpointFailure);
+            };
+        });
     }
 
     private void showFragmentTrials(InputSnapshot source, JSONObject sourceRow, JSONArray ranking)

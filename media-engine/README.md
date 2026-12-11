@@ -54,3 +54,18 @@ Budgets: input snapshot 256 MiB, cumulative callback reads 32 MiB including rere
 See [user-facing scope and limitations](../docs/media-investigation.md). MPV probing, metadata-extractor tags and whole-blob Binwalk carving provide different observations. MPV does not verify every media frame or reconstruct fragmented PhotoRec-style files.
 
 Host builds use the hash-pinned retained client/stream headers in `include/mpv`; a distribution development package is unnecessary. `scripts/host-mpv.sh` accepts an explicit real `MPV_HOST_LIBRARY`, an installed pkg-config development path, or the compiler-resolved `libmpv.so.2` runtime path. Debian/Ubuntu CI installs only `libmpv2 ffmpeg --no-install-recommends`, avoiding the large unused graphics/codec development dependency tree. Runtime-only discovery with pkg-config disabled, actual JNI/media/C-boundary tests and source-bundle helper inclusion are verified locally; current CI remains authoritative for its runner image. The Android runtime bytes and source pins are unchanged.
+
+## Glass Recover software decode
+
+The [recovery adapter](recovery-decode.c) uses public libavformat, libavcodec and libavutil headers from the same pinned FFmpeg revision. Android links to the existing three shared libraries from the official ARM64 runtime. The adapter checks their runtime versions against the headers. The source archive and original GPL-3.0-or-later FFmpeg build terms are already covered by the MPV source bundle and notice. The checked-in recovery adapter is GPL-3.0-only.
+
+The isolated worker accepts an owned read-only regular-file descriptor, a physical byte range and an explicit AAC/ADTS or H.264 Annex B decoder. Custom positional AVIO restricts reads and seeks to that range and leaves the caller's descriptor position unchanged. The adapter blocks secondary opens and supplies an empty protocol allowlist. It selects one software decoder, enables strict error recognition and counts only frames returned without decoder corruption flags. It records coverage, the first reported dimensions or audio layout, layout changes and the first error. Partial reports retain counts before the failure. The output contains counts and metadata. The raw extraction action remains available separately.
+
+The input limit is 64 MiB per call. Cumulative reads are capped at 128 MiB, with 24,000 packets up to 4 MiB each, 12,000 decoded frames, a 16 Mi-pixel per-frame decoder limit and a 20-second cooperative deadline. A complete report requires at least one accepted frame, no reported decoder failure and packet bytes accounting for the selected range. Counts describe decoder observations and cannot establish that the recovered recording contains every original frame or sample.
+
+```sh
+bash scripts/build-recovery-decode.sh host
+bash scripts/test-recovery-decode.sh
+```
+
+The host recipe builds a minimal libav from the pinned source, with network and protocols disabled, and compares JNI output to the installed `ffprobe`. The Android recipe runs within `scripts/build-mpv.sh android`. Android hardware and SAF execution require separate verification.

@@ -31,6 +31,8 @@ records the supported scope and validation boundaries.
 - [x] Search selected arbitrary bytes for compatible ADTS frame runs across gaps.
 - [x] Recover exact H.264 Annex B candidates anchored by parameter sets and an
   IDR slice, retaining range-boundary uncertainty.
+- [x] Run bounded strict libav software decoding on AAC/ADTS and H.264 Annex B
+  candidates. Save frame and sample counts and partial outcomes with the scan.
 - [x] Reuse PhotoRec/Binwalk carving and gallery/export through Gallerize.
 - [ ] Audit and pin FFmpeg and Untrunc source, component license terms and build flags.
 - [ ] Integrate isolated libav* decode/remux and Untrunc repair.

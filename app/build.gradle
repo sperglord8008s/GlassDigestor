@@ -112,7 +112,8 @@ def buildMpvAndroid = tasks.register('buildMpvAndroid', Exec) {
     environment 'ANDROID_HOME', android.sdkDirectory.absolutePath
     if (gradle.startParameter.offline) environment 'DIE_OFFLINE', 'true'
     inputs.files(rootProject.fileTree('media-engine') { include '**/*.c', '**/*.h', '*-lock.json' })
-    inputs.files(rootProject.files('scripts/build-mpv.sh', 'scripts/fetch-mpv.py'))
+    inputs.files(rootProject.files('scripts/build-mpv.sh', 'scripts/fetch-mpv.py',
+            'scripts/build-recovery-decode.sh', 'scripts/fetch-mpv-sources.py'))
     outputs.dir(layout.buildDirectory.dir('generated-mpv-jni/arm64-v8a'))
 }
 tasks.named('preBuild').configure { dependsOn buildMpvAndroid }
