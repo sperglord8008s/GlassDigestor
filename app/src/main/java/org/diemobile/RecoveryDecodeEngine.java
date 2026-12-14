@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package org.diemobile;
 
-/** Native software decoding of one owned elementary-stream range. */
+/** Native software decoding and descriptor-only MP4 rebuilding. */
 final class RecoveryDecodeEngine {
     static final String WORKER = "recovery-decode";
+    static final String REMUX_WORKER = "recovery-remux-mp4";
     static final long MAX_INPUT_BYTES = 64L * 1024 * 1024;
     static final boolean AVAILABLE;
     static final String ERROR;
@@ -22,6 +23,8 @@ final class RecoveryDecodeEngine {
     }
 
     static native String decodeFd(int descriptor, long offset, long bytes, boolean audio);
+
+    static native String remuxMp4Fd(int source, int output, long offset, long bytes);
 
     private RecoveryDecodeEngine() {}
 }

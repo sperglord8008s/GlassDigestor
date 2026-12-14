@@ -152,12 +152,15 @@ compatibility. Detailed build/test commands and current next steps stay in
 
 AAC/ADTS and H.264 Annex B candidates support bounded isolated libav software
 decoding. Candidate reports keep codec output counts, selected-range coverage
-and partial results with the first failure. Container remuxing and ARM64
-device verification are open.
+and partial results with the first failure. ARM64 device verification is open.
 
 Fragment carving can recover sample-complete fMP4 pairs across broken box
 boundaries. It repairs an incomplete `mdat` header when the sample extents all
 survive and exports the derivative with a physical byte map.
+
+The MP4 rebuild action copies supported video and audio packets into a fresh
+container. A damaged tail can yield a finalized prefix when the track metadata
+is readable. Host fixtures verify packet hashes, timestamps and decoded frames.
 
 See the [implementation checklist](glass-recover-checklist.md),
 [capability matrix](glass-recover-capabilities.md) and

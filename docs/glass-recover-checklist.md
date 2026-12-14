@@ -36,6 +36,8 @@ records the supported scope and validation boundaries.
   IDR slice, retaining range-boundary uncertainty.
 - [x] Run bounded strict libav software decoding on AAC/ADTS and H.264 Annex B
   candidates. Save frame and sample counts and partial outcomes with the scan.
+- [x] Rebuild supported ordinary and fragmented MP4 containers by copying
+  packets, and finalize a video prefix when a later packet is damaged.
 - [x] Reuse PhotoRec/Binwalk carving and gallery/export through Gallerize.
 - [ ] Audit and pin FFmpeg and Untrunc source, component license terms and build flags.
 - [ ] Integrate isolated libav* decode/remux and Untrunc repair.

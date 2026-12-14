@@ -2,21 +2,13 @@
 #define _POSIX_C_SOURCE 200809L
 #define _FILE_OFFSET_BITS 64
 
-#include <errno.h>
-#include <fcntl.h>
 #include <inttypes.h>
 #include <jni.h>
-#include <stdbool.h>
 #include <stdio.h>
-#include <sys/stat.h>
-#include <time.h>
-#include <unistd.h>
 
-#include <libavcodec/avcodec.h>
-#include <libavformat/avformat.h>
-#include <libavutil/avutil.h>
-#include <libavutil/mem.h>
 #include <libavutil/pixdesc.h>
+
+#include "recovery-avio.h"
 
 enum {
     INPUT_LIMIT = 64 * 1024 * 1024,
@@ -25,14 +17,8 @@ enum {
     PACKET_SIZE_LIMIT = 4 * 1024 * 1024,
     FRAME_LIMIT = 12000,
     PIXEL_LIMIT = 16 * 1024 * 1024,
-    DEADLINE_MS = 20000,
-    BUFFER_SIZE = 32768
+    DEADLINE_MS = 20000
 };
-
-typedef struct {
-    int fd, error;
-    int64_t start, size, position, read_bytes, deadline;
-} Input;
 
 typedef struct {
     const char *stage;
@@ -40,63 +26,6 @@ typedef struct {
     int64_t packet_bytes, samples;
     bool layout_changed;
 } DecodeReport;
-
-static int64_t now_ms(void) {
-    struct timespec now;
-    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return -1;
-    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
-}
-
-static int interrupted(void *opaque) {
-    Input *input = opaque;
-    int64_t now = now_ms();
-    if (now < 0 || now >= input->deadline) input->error = AVERROR(ETIMEDOUT);
-    return input->error != 0;
-}
-
-static int read_range(void *opaque, uint8_t *buffer, int count) {
-    Input *input = opaque;
-    if (interrupted(input)) return input->error;
-    int64_t remaining = input->size - input->position;
-    if (remaining == 0) return AVERROR_EOF;
-    if (count > remaining) count = (int)remaining;
-    if (count > READ_LIMIT - input->read_bytes) return input->error = AVERROR(EFBIG);
-    ssize_t read;
-    do {
-        read = pread(input->fd, buffer, (size_t)count, input->start + input->position);
-    } while (read < 0 && errno == EINTR && !interrupted(input));
-    if (input->error) return input->error;
-    if (read <= 0) return input->error = AVERROR(read == 0 ? EIO : errno);
-    input->position += read;
-    input->read_bytes += read;
-    return (int)read;
-}
-
-static int64_t seek_range(void *opaque, int64_t offset, int whence) {
-    Input *input = opaque;
-    if (interrupted(input)) return input->error;
-    whence &= ~AVSEEK_FORCE;
-    if (whence == AVSEEK_SIZE) return input->size;
-    int64_t base;
-    switch (whence) {
-        case SEEK_SET: base = 0; break;
-        case SEEK_CUR: base = input->position; break;
-        case SEEK_END: base = input->size; break;
-        default: return AVERROR(EINVAL);
-    }
-    if (offset < -base || offset > input->size - base) return AVERROR(EINVAL);
-    return input->position = base + offset;
-}
-
-static int reject_external_io(AVFormatContext *format, AVIOContext **io, const char *url,
-                              int flags, AVDictionary **options) {
-    (void)format;
-    (void)io;
-    (void)url;
-    (void)flags;
-    (void)options;
-    return AVERROR(EACCES);
-}
 
 static enum AVPixelFormat software_format(AVCodecContext *decoder, const enum AVPixelFormat *formats) {
     (void)decoder;
@@ -135,49 +64,26 @@ static int drain(AVCodecContext *decoder, AVFrame *frame, Input *input, DecodeRe
 
 static int decode(Input *input, DecodeReport *report, bool audio) {
     report->stage = "input";
-    struct stat stat;
-    int access = fcntl(input->fd, F_GETFL);
-    if (access < 0 || (access & O_ACCMODE) != O_RDONLY || fstat(input->fd, &stat) != 0
-            || !S_ISREG(stat.st_mode) || input->start < 0 || input->start > stat.st_size
-            || input->size <= 0 || input->size > stat.st_size - input->start)
-        return AVERROR(EINVAL);
-    if (input->size > INPUT_LIMIT) return AVERROR(EFBIG);
-    int64_t now = now_ms();
-    if (now < 0) return AVERROR(EIO);
-    input->deadline = now + DEADLINE_MS;
+    struct stat info;
+    int result = check_input(input, &info, INPUT_LIMIT, DEADLINE_MS);
+    if (result < 0) return result;
 
     report->stage = "engine";
-    if (avformat_version() != LIBAVFORMAT_VERSION_INT || avcodec_version() != LIBAVCODEC_VERSION_INT
-            || avutil_version() != LIBAVUTIL_VERSION_INT) return AVERROR(ENOSYS);
+    if (!matching_versions()) return AVERROR(ENOSYS);
     const char *name = audio ? "aac" : "h264";
     const AVInputFormat *demuxer = av_find_input_format(name);
     const AVCodec *codec = avcodec_find_decoder_by_name(name);
     if (!demuxer || !codec) return AVERROR(ENOSYS);
 
-    int result = AVERROR(ENOMEM);
-    AVFormatContext *format = avformat_alloc_context();
+    result = AVERROR(ENOMEM);
+    AVFormatContext *format = NULL;
     AVCodecContext *decoder = avcodec_alloc_context3(codec);
     AVPacket *packet = av_packet_alloc();
     AVFrame *frame = av_frame_alloc();
     AVIOContext *io = NULL;
-    if (!format || !decoder || !packet || !frame) goto done;
-    format->protocol_whitelist = av_strdup("");
-    if (!format->protocol_whitelist) goto done;
-    uint8_t *buffer = av_malloc(BUFFER_SIZE);
-    if (!buffer) goto done;
-    io = avio_alloc_context(buffer, BUFFER_SIZE, 0, input, read_range, NULL, seek_range);
-    if (!io) {
-        av_free(buffer);
-        goto done;
-    }
-
+    if (!decoder || !packet || !frame) goto done;
     report->stage = "demux-header";
-    format->pb = io;
-    format->flags |= AVFMT_FLAG_CUSTOM_IO;
-    format->io_open = reject_external_io;
-    format->max_streams = 1;
-    format->interrupt_callback = (AVIOInterruptCB){interrupted, input};
-    result = avformat_open_input(&format, NULL, demuxer, NULL);
+    result = open_input(&format, &io, input, demuxer, 1, 0, NULL);
     if (result < 0) goto done;
     if (format->nb_streams != 1 || format->streams[0]->codecpar->codec_id != codec->id) {
         result = AVERROR_INVALIDDATA;
@@ -234,8 +140,7 @@ done:
     av_packet_free(&packet);
     avcodec_free_context(&decoder);
     avformat_close_input(&format);
-    if (io) av_freep(&io->buffer);
-    avio_context_free(&io);
+    free_io(&io);
     return input->error ? input->error : result;
 }
 
@@ -251,11 +156,8 @@ JNIEXPORT jstring JNICALL Java_org_diemobile_RecoveryDecodeEngine_decodeFd(
     int error = decode(&input, &report, audio);
     av_log_set_level(log_level);
 
-    char message[AV_ERROR_MAX_STRING_SIZE] = "";
-    if (error < 0) av_strerror(error, message, sizeof(message));
-    for (char *c = message; *c; c++) {
-        if (*c < 32 || *c > 126 || *c == '"' || *c == '\\') *c = '?';
-    }
+    char message[AV_ERROR_MAX_STRING_SIZE];
+    describe_error(error, message);
     char json[2048];
     int n = snprintf(json, sizeof(json),
             "{\"ok\":%s,\"decodeStatus\":\"%s\",\"decoder\":\"%s\","

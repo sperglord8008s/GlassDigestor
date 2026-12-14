@@ -36,6 +36,7 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner {
                 && !engine.equals("recovery-adts")
                 && !engine.equals("recovery-avc")
                 && !engine.equals(RecoveryProbe.CARVE_WORKER)
+                && !engine.equals(RecoveryDecodeEngine.REMUX_WORKER)
                 && !engine.equals(RecoveryDecodeEngine.WORKER))
             throw new IllegalArgumentException("Unknown binary worker engine");
         this.context = context.getApplicationContext();
@@ -79,6 +80,15 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner {
             throw new IOException("Fragment carving requires the recovery worker");
         range.requireCurrentLength(input.length());
         return request(input, null, range.offset, range.length, -1, stop);
+    }
+
+    String remuxMp4(File input, FileRange range, File output, BooleanSupplier stop) throws Exception {
+        if (!engine.equals(RecoveryDecodeEngine.REMUX_WORKER) || !output.isFile() || output.length() != 0
+                || input.getCanonicalFile().equals(output.getCanonicalFile()))
+            throw new IOException("MP4 rebuild requires a separate empty private output");
+        range.requireCurrentLength(input.length());
+        range.requireOperationBudget();
+        return request(input, output, range.offset, range.length, -1, stop);
     }
 
     @Override

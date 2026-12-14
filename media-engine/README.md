@@ -69,3 +69,11 @@ bash scripts/test-recovery-decode.sh
 ```
 
 The host recipe builds a minimal libav from the pinned source, with network and protocols disabled, and compares JNI output to the installed `ffprobe`. The Android recipe runs within `scripts/build-mpv.sh android`. Android hardware and SAF execution require separate verification.
+
+## Glass Recover MP4 rebuild
+
+The [MP4 rebuild adapter](recovery-remux.c) shares the bounded input AVIO with the strict decoder. It explicitly selects the MOV demuxer and MP4 muxer. It accepts H.264 or HEVC video and AAC audio with readable codec configuration. Other tracks, attached pictures and unsupported track configurations fail before the header. It checks that packet extents stay within the selected range and that each video stream starts with a key packet. It stops at the first corrupt packet, missing timestamp, encryption indication, configuration change or invalid stream order. It can finalize the earlier packets after a recoverable read failure. A failed write or trailer leaves no exportable derivative.
+
+Android opens the destination as a separate empty private write-only regular file and reserves a pipe for the report. Native positional writes check the descriptor identity and bound file growth. The operation permits a 256 MiB input range, 512 MiB cumulative reads, a 256 MiB output, 100,000 packets of up to 16 MiB each, eight tracks and a 20-second cooperative deadline. The report includes copied packet counts and declared short tracks when known. A complete result covers the packets reported by the demuxer. Container metadata such as chapters and arbitrary tags are outside this packet-copy contract.
+
+The host JNI check compares ordinary and fragmented H.264/AAC MP4 against the independent `ffprobe` packet hashes and timestamp records. It also decodes the rebuilt video and a prefix from a physically bounded truncated input. This tool requires readable `moov` metadata. The fragment-carving and reference-initialization actions cover separate damage patterns.

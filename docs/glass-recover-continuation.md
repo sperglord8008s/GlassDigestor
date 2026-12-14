@@ -30,6 +30,10 @@ and [capability matrix](glass-recover-capabilities.md) define the remaining work
   selected AAC/ADTS and H.264 Annex B candidates in the isolated worker. It
   saves counters and the first failure with the candidate and preserves its
   exact encoded byte range for export.
+- **Rebuild MP4 container** uses the same descriptor-based worker to copy
+  supported packets from an owned MP4 range into a fresh playable candidate.
+  The worker can finalize a prefix after source packet damage. The analysis
+  retains the attempted range and packet outcome while the user saves the MP4.
 - `FragmentCarve` finds `moof` anchors without relying on the top-level box
   chain. The scanner validates `tfhd` and `trun` addressing and sample extents.
   It records up to 256 accepted pairs from a 64 MiB range and reports scan
@@ -69,10 +73,9 @@ window focus. API 26 passed.
 
 ## Next implementation order
 
-1. Extend the descriptor-based libav bridge to remuxing and supported
-   containers. Audit exact Untrunc inputs, licenses and integration options
-   before packaging it. Compare remuxed and repaired outputs with independent
-   decode oracles.
+1. Extend packet recovery to other containers and missing sample tables. Audit
+   exact Untrunc inputs, licenses and integration options before packaging it.
+   Compare repaired outputs with independent decode oracles.
 2. Extend resumable trials to the native decode and repair strategies. Hash
    snapshots and parameter sets, publish results atomically, retain partial
    outputs and errors, and support candidate exclusion and prioritization.

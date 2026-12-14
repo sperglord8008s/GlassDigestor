@@ -4,6 +4,9 @@ package org.diemobile;
 import android.app.Service;
 import android.content.Intent;
 import android.os.*;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
 
 import org.json.*;
 
@@ -65,6 +68,13 @@ public final class BinaryWorkerService extends Service {
                                         return true;
                                     }
                                     String engine = data.getString("engine", "binwalk");
+                                    boolean remux = engine.equals(RecoveryDecodeEngine.REMUX_WORKER);
+                                    if (remux && !isReportPipe(output)) {
+                                        close(input);
+                                        close(output);
+                                        close(payload);
+                                        return true;
+                                    }
                                     String rejection =
                                             !isolated
                                                     ? "The binary worker does not have an isolated"
@@ -80,6 +90,7 @@ public final class BinaryWorkerService extends Service {
                                                                     && !engine.equals("recovery-adts")
                                                                     && !engine.equals("recovery-avc")
                                                                     && !engine.equals(RecoveryProbe.CARVE_WORKER)
+                                                                    && !remux
                                                                     && !engine.equals(RecoveryDecodeEngine.WORKER)
                                                             ? "Unsupported worker engine"
                                                             : activeRequest != null
@@ -87,16 +98,12 @@ public final class BinaryWorkerService extends Service {
                                                                             + " serving another"
                                                                             + " request"
                                                                     : null;
-                                    if (rejection == null
-                                            && ((!engine.equals("archive") && payload != null)
-                                                    || (engine.equals("archive")
-                                                            && (data.getInt("member", -1) < -1
-                                                                    || ((data.getInt("member", -1)
-                                                                                    >= 0)
-                                                                            != (payload
-                                                                                    != null))))))
-                                        rejection =
-                                                "Unexpected or missing archive payload descriptor";
+                                    boolean archive = engine.equals("archive");
+                                    int member = data.getInt("member", -1);
+                                    boolean expectsPayload = remux || (archive && member >= 0);
+                                    if (rejection == null && (expectsPayload != (payload != null)
+                                            || (archive && member < -1)))
+                                        rejection = "Unexpected or missing worker payload descriptor";
                                     AnalysisTimeLimits.Request limits = null;
                                     try {
                                         limits = AnalysisTimeLimits.fromMessage(data, engine);
@@ -111,7 +118,6 @@ public final class BinaryWorkerService extends Service {
                                     // native call.
                                     long offset = data.getLong("offset", 0),
                                             length = data.getLong("length", -1);
-                                    int member = data.getInt("member", -1);
                                     if (rejection != null)
                                         execute(
                                                 null,
@@ -177,6 +183,10 @@ public final class BinaryWorkerService extends Service {
                                             offset,
                                             length,
                                             member);
+                } else if (engine.equals(RecoveryDecodeEngine.REMUX_WORKER)) {
+                    if (!RecoveryDecodeEngine.AVAILABLE)
+                        throw new IOException("FFmpeg MP4 rebuild unavailable: " + RecoveryDecodeEngine.ERROR);
+                    result = RecoveryDecodeEngine.remuxMp4Fd(source.getFd(), destination.getFd(), offset, length);
                 } else if (engine.equals(RecoveryDecodeEngine.WORKER)) {
                     if (member != 0 && member != 1) throw new IOException("Unsupported recovery decoder");
                     if (!RecoveryDecodeEngine.AVAILABLE)
@@ -281,6 +291,14 @@ public final class BinaryWorkerService extends Service {
         if (request != null) new Handler(Looper.getMainLooper()).post(() -> {
             if (request == activeRequest) activeRequest = null;
         });
+    }
+
+    private static boolean isReportPipe(ParcelFileDescriptor descriptor) {
+        try {
+            return OsConstants.S_ISFIFO(Os.fstat(descriptor.getFileDescriptor()).st_mode);
+        } catch (ErrnoException failure) {
+            return false;
+        }
     }
 
     private static void close(ParcelFileDescriptor value) {

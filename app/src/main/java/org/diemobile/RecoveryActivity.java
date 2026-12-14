@@ -212,6 +212,7 @@ public final class RecoveryActivity extends Activity {
                     }
                 });
                 showFragmentCarving(row, input, start, count, ranking);
+                showMp4Rebuild(row, input, start, count);
                 showAudioRuns(row, input);
                 EditText minimum = number("Minimum adjacent ADTS frames", minimumAudioFrames);
                 button("Reset minimum ADTS frames", () ->
@@ -257,6 +258,81 @@ public final class RecoveryActivity extends Activity {
         } catch (Exception error) {
             note(error.toString());
         }
+    }
+
+    private void showMp4Rebuild(JSONObject row, InputSnapshot input, EditText start, EditText count)
+            throws Exception {
+        pane.addView(WorkbenchUi.section(this, "Rebuild MP4 container"));
+        note("Copy intact H.264 or HEVC video and AAC audio packets into a fresh MP4. This requires readable track metadata and can save a prefix when later packets are damaged.");
+        JSONArray history = row.optJSONArray("mp4Rebuilds");
+        if (history != null && history.length() > 0) {
+            JSONObject latest = history.getJSONObject(history.length() - 1);
+            if (latest.optBoolean("ok")) {
+                note("Last MP4 rebuild · " + latest.getString("remuxStatus") + " · "
+                        + latest.getInt("videoPackets") + " video packets · " + latest.getLong("outputBytes") + " bytes");
+            }
+            String diagnostic = latest.optString("error");
+            if (!diagnostic.isEmpty()) {
+                String stage = latest.optString("failureStage").replace('-', ' ');
+                note(stage.isEmpty() ? diagnostic : stage + " · " + diagnostic);
+            }
+        }
+        if (history != null && history.length() >= MAX_SCAN_PASSES) {
+            note("Eight MP4 rebuilds are retained. Export the report before starting a fresh analysis.");
+            return;
+        }
+        button("Rebuild and save MP4 from range", () -> {
+            try {
+                FileRange range = new FileRange(input.size, Long.parseLong(start.getText().toString()),
+                        Long.parseLong(count.getText().toString()));
+                if (range.length == 0) throw new IllegalArgumentException("Select a nonempty range");
+                range.requireOperationBudget();
+                rebuildMp4(row, input, range);
+            } catch (IllegalArgumentException | IOException error) {
+                count.setError(error.getMessage());
+            }
+        });
+    }
+
+    private void rebuildMp4(JSONObject row, InputSnapshot input, FileRange range) {
+        offset = range.offset;
+        length = range.length;
+        int sourceNumber = selectedSource + 1;
+        start("Rebuilding MP4 container…", () -> {
+            File file = PreparedExport.create(directory);
+            boolean staged = false;
+            try {
+                JSONObject result;
+                try (BinaryWorkerClient worker = new BinaryWorkerClient(this, RecoveryDecodeEngine.REMUX_WORKER)) {
+                    result = new JSONObject(worker.remuxMp4(input.file, range, file, () -> stopped));
+                }
+                if (result.has("sourceOffset") && (result.getLong("sourceOffset") != range.offset
+                        || result.getLong("sourceBytes") != range.length))
+                    throw new IOException("MP4 rebuild report differs from the selected range");
+                result.put("sourceSha256", input.sha256);
+                if (!result.optBoolean("ok")) {
+                    String saved = recordScan(row, "mp4Rebuilds", result, 0);
+                    return () -> {
+                        status = "MP4 rebuild could not finalize a video.";
+                        showCheckpointStatus(saved);
+                    };
+                }
+                boolean partial = result.getString("remuxStatus").equals("partial");
+                long bytes = result.getLong("outputBytes");
+                if (bytes <= 0) throw new IOException("MP4 worker returned an empty output");
+                String name = "source-" + sourceNumber + "-" + range.offset
+                        + (partial ? "-recovered-prefix.mp4" : "-rebuilt.mp4");
+                PreparedExport prepared = PreparedExport.restore(directory, file.getPath(), name, "video/mp4", bytes);
+                String saved = recordScan(row, "mp4Rebuilds", result, 0);
+                staged = true;
+                return () -> {
+                    offerExport(prepared, partial ? "Recovered MP4 prefix ready." : "Rebuilt MP4 ready.");
+                    if (!stopped && !isDestroyed()) showCheckpointStatus(saved);
+                };
+            } finally {
+                if (!staged) file.delete();
+            }
+        });
     }
 
     private void showFragmentCarving(JSONObject row, InputSnapshot input, EditText start, EditText count,
@@ -1071,19 +1147,21 @@ public final class RecoveryActivity extends Activity {
     private void prepare(ExportOperation operation) {
         start("Preparing export…", () -> {
             PreparedExport staged = operation.run();
-            return () -> {
-                if (stopped || isDestroyed()) {
-                    staged.discard();
-                    if (isDestroyed()) directory.delete();
-                    return;
-                }
-                export = staged;
-                status = "Export ready.";
-                startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
-                        .addCategory(Intent.CATEGORY_OPENABLE).setType(staged.mime)
-                        .putExtra(Intent.EXTRA_TITLE, staged.name), EXPORT);
-            };
+            return () -> offerExport(staged, "Export ready.");
         });
+    }
+
+    private void offerExport(PreparedExport staged, String message) {
+        if (stopped || isDestroyed()) {
+            staged.discard();
+            if (isDestroyed()) directory.delete();
+            return;
+        }
+        export = staged;
+        status = message;
+        startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE).setType(staged.mime)
+                .putExtra(Intent.EXTRA_TITLE, staged.name), EXPORT);
     }
 
     private static void closeAll(List<InputSnapshot> inputs) {
