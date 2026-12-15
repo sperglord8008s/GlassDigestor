@@ -84,6 +84,7 @@ public final class WorkerRuntimeInstrumentation extends Instrumentation {
             mediaPreview();
             recoveryStructure();
             recoveryCheckpoint();
+            recoveryAvcPayload();
             cancelBlockedReporter(abc);
             record("normal-client-recovers-after-worker-death", hash(abc));
             textActions();
@@ -957,6 +958,55 @@ public final class WorkerRuntimeInstrumentation extends Instrumentation {
                     "Unexpected stop in " + engine);
             return report;
         }
+    }
+
+    private void recoveryAvcPayload() throws Exception {
+        byte[] sps = {0x67, 0x42, 0, 0x1f, (byte) 0x80};
+        byte[] pps = {0x68, (byte) 0xc0};
+        byte[] idr = {0x65, (byte) 0xb8};
+        byte[] config = java.nio.ByteBuffer.allocate(18)
+                .put(new byte[]{1, 0x42, 0, 0x1f, (byte) 0xff, (byte) 0xe1})
+                .putShort((short) sps.length).put(sps).put((byte) 1)
+                .putShort((short) pps.length).put(pps).array();
+        byte[] entry = recoveryBox("avc1", new byte[78], recoveryBox("avcC", config));
+        byte[] stsd = recoveryBox("stsd", new byte[]{0, 0, 0, 0, 0, 0, 0, 1}, entry);
+        byte[] reference = recoveryBox("moov", recoveryBox("trak", recoveryBox("mdia",
+                recoveryBox("minf", recoveryBox("stbl", stsd)))));
+        byte[] source = java.nio.ByteBuffer.allocate(9).put(new byte[]{1, 2, 3}).putInt(idr.length).put(idr).array();
+        File input = new File(directory, "recovery-avcc.bin"), ref = new File(directory, "recovery-avcc-ref.mp4");
+        File output = File.createTempFile("recovery-avcc-derived-", ".h264", directory);
+        write(input, source);
+        write(ref, reference);
+        try {
+            String engine = RecoveryProbe.AVC_PAYLOAD_WORKER;
+            JSONObject report;
+            try (BinaryWorkerClient client = new BinaryWorkerClient(target, engine)) {
+                report = new JSONObject(client.recoverAvcPayload(input, new FileRange(source.length, 3, 6),
+                        ref, output, () -> false));
+            }
+            worker(report, engine);
+            byte[] expected = java.nio.ByteBuffer.allocate(21)
+                    .putInt(1).put(sps).putInt(1).put(pps).putInt(1).put(idr).array();
+            require(report.getBoolean("ok") && report.getInt("idrUnits") == 1
+                            && report.getLong("outputBytes") == expected.length,
+                    "AVC payload recovery failed: " + report);
+            require(Arrays.equals(expected, java.nio.file.Files.readAllBytes(output.toPath()))
+                            && Arrays.equals(source, java.nio.file.Files.readAllBytes(input.toPath()))
+                            && Arrays.equals(reference, java.nio.file.Files.readAllBytes(ref.toPath())),
+                    "AVC worker changed a source or returned unexpected Annex B bytes");
+            record("isolated-reference-avc-payload-recovery", report);
+        } finally {
+            output.delete();
+        }
+    }
+
+    private static byte[] recoveryBox(String type, byte[]... segments) {
+        int size = 8;
+        for (byte[] segment : segments) size += segment.length;
+        java.nio.ByteBuffer box = java.nio.ByteBuffer.allocate(size).putInt(size)
+                .put(type.getBytes(StandardCharsets.US_ASCII));
+        for (byte[] segment : segments) box.put(segment);
+        return box.array();
     }
 
     private void worker(JSONObject report, String engine) throws Exception {

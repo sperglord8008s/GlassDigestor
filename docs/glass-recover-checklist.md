@@ -38,6 +38,9 @@ records the supported scope and validation boundaries.
   candidates. Save frame and sample counts and partial outcomes with the scan.
 - [x] Rebuild supported ordinary and fragmented MP4 containers by copying
   packets, and finalize a video prefix when a later packet is damaged.
+- [x] Recover a contiguous length-prefixed H.264 run from a missing-`moov`
+  payload using a reference AVC configuration. Record the original range,
+  inserted configuration and strict decode outcome.
 - [x] Reuse PhotoRec/Binwalk carving and gallery/export through Gallerize.
 - [ ] Audit and pin FFmpeg and Untrunc source, component license terms and build flags.
 - [ ] Integrate isolated libav* decode/remux and Untrunc repair.

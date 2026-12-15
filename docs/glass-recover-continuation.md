@@ -34,6 +34,12 @@ and [capability matrix](glass-recover-capabilities.md) define the remaining work
   supported packets from an owned MP4 range into a fresh playable candidate.
   The worker can finalize a prefix after source packet damage. The analysis
   retains the attempted range and packet outcome while the user saves the MP4.
+- **Recover H.264 from MP4 payload** follows the reference MP4 sample tables
+  to a unique AVC configuration. It reads a selected contiguous payload run
+  from the damaged file, checks slice parameter-set IDs and requires an IDR
+  anchor. The bounded worker writes an Annex B derivative to a separate
+  descriptor. The ZIP pairs it with the source offsets, reference configuration
+  hash and strict FFmpeg decode observation.
 - `FragmentCarve` finds `moof` anchors without relying on the top-level box
   chain. The scanner validates `tfhd` and `trun` addressing and sample extents.
   It records up to 256 accepted pairs from a 64 MiB range and reports scan
@@ -73,9 +79,10 @@ window focus. API 26 passed.
 
 ## Next implementation order
 
-1. Extend packet recovery to other containers and missing sample tables. Audit
-   exact Untrunc inputs, licenses and integration options before packaging it.
-   Compare repaired outputs with independent decode oracles.
+1. Extend missing-sample-table recovery to interleaved tracks and recoverable
+   timing. Audit the remaining Untrunc licensing and internal ABI surface
+   before packaging it. Compare repaired outputs with independent decode
+   oracles.
 2. Extend resumable trials to the native decode and repair strategies. Hash
    snapshots and parameter sets, publish results atomically, retain partial
    outputs and errors, and support candidate exclusion and prioritization.
@@ -109,12 +116,18 @@ The adapter restricts demuxing, source reads and secondary protocol access.
 See [MPV source and runtime notes](../media-engine/README.md).
 
 Inspected the Untrunc fork at `80844ce6412488331c51c1a831cb6ca0ee073dde`.
-The COPYING file contains GPLv2 text; the core and AtomicParsley headers
-sampled explicitly say “either version 2 or its successor”. Check licensing
-and source provenance of every file in the chosen native build before adding
-the engine. Its file layer opens input and output by path and its
-`ff_internal.h` accesses FFmpeg internals tied to specific layout versions.
-Both need review against the descriptor boundary and the chosen FFmpeg pin.
+The downloaded source archive SHA-256 is
+`7c836a795778e520050908c54fda6574994a40a5fc7a60c8f71d044f1c64d1e1`.
+The COPYING file supplies GPLv2 text. The sampled core and AtomicParsley
+headers permit version 2 or later. A packaging change still requires a complete
+file-level licensing audit. The native file layer opens by path, its MP4
+probe passes a filename directly to `avformat_open_input`, and recovery calls
+`exit` on some branches. `ff_internal.h` casts the public codec record to a
+private `FFCodec` layout. The selected FFmpeg 63.13.100 header splits the first
+29 internal bits across several fields. Comparing those declarations alone
+cannot establish ABI compatibility. A port needs descriptor-based I/O and
+explicit error returns before embedding this implementation. The Java AVC
+payload recovery and existing public libav calls package independent code.
 [Untrunc source](https://github.com/anthwlock/untrunc/tree/80844ce6412488331c51c1a831cb6ca0ee073dde)
 
 ## ARM64 test candidate and comparison

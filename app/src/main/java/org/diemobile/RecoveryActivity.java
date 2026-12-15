@@ -2,6 +2,7 @@
 package org.diemobile;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.Intent;
 import android.net.Uri;
@@ -13,6 +14,7 @@ import android.widget.LinearLayout;
 
 import org.diemobile.recovery.ReferencePlan;
 import org.diemobile.recovery.AdtsScan;
+import org.diemobile.recovery.AvcSampleRecovery;
 import org.diemobile.recovery.FragmentCarve;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -21,6 +23,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -28,6 +31,8 @@ import java.util.Collections;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 public final class RecoveryActivity extends Activity {
     private static final int SOURCE = 1, REFERENCES = 2, EXPORT = 3;
@@ -213,6 +218,7 @@ public final class RecoveryActivity extends Activity {
                 });
                 showFragmentCarving(row, input, start, count, ranking);
                 showMp4Rebuild(row, input, start, count);
+                showAvcPayloadRecovery(row, input, start, count);
                 showAudioRuns(row, input);
                 EditText minimum = number("Minimum adjacent ADTS frames", minimumAudioFrames);
                 button("Reset minimum ADTS frames", () ->
@@ -258,6 +264,116 @@ public final class RecoveryActivity extends Activity {
         } catch (Exception error) {
             note(error.toString());
         }
+    }
+
+    private void showAvcPayloadRecovery(JSONObject row, InputSnapshot input, EditText start, EditText count)
+            throws Exception {
+        pane.addView(WorkbenchUi.section(this, "Recover H.264 from MP4 payload"));
+        note("Select a contiguous video run starting at an mdat payload or a known H.264 unit boundary, up to 64 MiB. Choose a reference with the same H.264 settings. The result contains video without the original MP4 timing.");
+        JSONArray history = row.optJSONArray("avcPayloadRecoveries");
+        if (history != null && history.length() > 0) {
+            JSONObject previous = history.getJSONObject(history.length() - 1);
+            String result = previous.optString("stop", previous.optString("error"));
+            JSONObject decode = previous.optJSONObject("strictDecode");
+            if (decode != null) result += " · strict decode " + decode.optString("decodeStatus", "failed")
+                    + " · " + decode.optInt("frames") + " video frames";
+            note("Last AVC payload recovery · " + result);
+        }
+        if (history != null && history.length() >= MAX_SCAN_PASSES) {
+            note("Eight AVC payload recoveries are retained. Export the report before starting a fresh analysis.");
+            return;
+        }
+        JSONArray references = report.getJSONArray("references");
+        ArrayList<String> names = new ArrayList<>();
+        ArrayList<Integer> indices = new ArrayList<>();
+        for (int i = 0; i < references.length(); i++) {
+            JSONObject reference = references.getJSONObject(i);
+            if (!reference.has("sha256")) continue;
+            names.add(reference.getString("name"));
+            indices.add(i);
+        }
+        if (indices.isEmpty()) {
+            note("Choose and analyze a reference MP4 to enable payload recovery.");
+            return;
+        }
+        button("Recover H.264 using a reference", () -> {
+            try {
+                FileRange range = new FileRange(input.size, Long.parseLong(start.getText().toString()),
+                        Long.parseLong(count.getText().toString()));
+                if (range.length <= 0 || range.length > AvcSampleRecovery.MAX_BYTES)
+                    throw new IllegalArgumentException("Select a range of 1 byte to 64 MiB");
+                new AlertDialog.Builder(this).setTitle("Choose reference MP4")
+                        .setItems(names.toArray(new String[0]), (dialog, which) -> recoverAvcPayload(
+                                row, input, range, indices.get(which), references.optJSONObject(indices.get(which))))
+                        .show();
+            } catch (IllegalArgumentException error) {
+                count.setError(error.getMessage());
+            }
+        });
+    }
+
+    private void recoverAvcPayload(JSONObject row, InputSnapshot input, FileRange range, int index,
+            JSONObject reference) {
+        offset = range.offset;
+        length = range.length;
+        start("Recovering length-prefixed H.264…", () -> {
+            File scratch = PreparedExport.create(directory);
+            try {
+                JSONObject result;
+                try (InputSnapshot ref = acquireReference(index, reference.getLong("size"));
+                        BinaryWorkerClient worker = new BinaryWorkerClient(this, RecoveryProbe.AVC_PAYLOAD_WORKER)) {
+                    if (ref.size != reference.getLong("size") || !ref.sha256.equals(reference.getString("sha256")))
+                        throw new IOException("Reference changed since analysis");
+                    result = new JSONObject(worker.recoverAvcPayload(input.file, range, ref.file, scratch, () -> stopped));
+                }
+                result.put("sourceSha256", input.sha256).put("referenceSha256", reference.getString("sha256"))
+                        .put("selectedOffset", range.offset).put("selectedLength", range.length);
+                if (!result.optBoolean("ok")) {
+                    String saved = recordScan(row, "avcPayloadRecoveries", result, 0);
+                    return () -> {
+                        status = "No H.264 run anchored by a compatible IDR slice was recovered.";
+                        showCheckpointStatus(saved);
+                    };
+                }
+                long bytes = result.getLong("outputBytes");
+                if (result.getLong("offset") != range.offset || result.getLong("length") != range.length
+                        || bytes <= 0 || bytes > AvcSampleRecovery.MAX_BYTES || scratch.length() != bytes)
+                    throw new IOException("AVC worker report differs from the selected range or recovery output");
+                FileRange recovered = new FileRange(bytes, 0, bytes);
+                try (BinaryWorkerClient decoder = new BinaryWorkerClient(this, RecoveryDecodeEngine.WORKER)) {
+                    result.put("strictDecode", new JSONObject(decoder.decodeRecovery(scratch, recovered, false, () -> stopped)));
+                } catch (Exception unavailable) {
+                    EvidenceRows.check(() -> stopped);
+                    result.put("strictDecode", new JSONObject().put("decodeStatus", "unavailable")
+                            .put("error", unavailable.toString()));
+                }
+                PreparedExport export = PreparedExport.streamBytes(directory, "glass-recover-avc-payload.zip",
+                        "application/zip", out -> {
+                            try (ZipOutputStream zip = new ZipOutputStream(out)) {
+                                zip.setLevel(java.util.zip.Deflater.NO_COMPRESSION);
+                                zip.putNextEntry(new ZipEntry("recovered.h264"));
+                                RangeAnalysis.copy(scratch, recovered, zip, () -> stopped);
+                                zip.closeEntry();
+                                zip.putNextEntry(new ZipEntry("provenance.json"));
+                                zip.write(result.toString(2).getBytes(StandardCharsets.UTF_8));
+                                zip.closeEntry();
+                            }
+                        }, () -> stopped);
+                String saved;
+                try {
+                    saved = recordScan(row, "avcPayloadRecoveries", result, 0);
+                } catch (Exception failure) {
+                    export.discard();
+                    throw failure;
+                }
+                return () -> {
+                    offerExport(export, "H.264 recovery export ready.");
+                    if (!stopped && !isDestroyed()) showCheckpointStatus(saved);
+                };
+            } finally {
+                scratch.delete();
+            }
+        });
     }
 
     private void showMp4Rebuild(JSONObject row, InputSnapshot input, EditText start, EditText count)

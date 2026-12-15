@@ -7,6 +7,7 @@ import android.os.*;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
+import android.system.StructStat;
 
 import org.json.*;
 
@@ -60,19 +61,23 @@ public final class BinaryWorkerService extends Service {
                                     if (message.what != RUN) return false;
                                     ParcelFileDescriptor input = data.getParcelable("input"),
                                             output = data.getParcelable("output"),
-                                            payload = data.getParcelable("payload");
+                                            payload = data.getParcelable("payload"),
+                                            reference = data.getParcelable("reference");
                                     if (input == null || output == null || token == null) {
                                         close(input);
                                         close(output);
                                         close(payload);
+                                        close(reference);
                                         return true;
                                     }
                                     String engine = data.getString("engine", "binwalk");
                                     boolean remux = engine.equals(RecoveryDecodeEngine.REMUX_WORKER);
-                                    if (remux && !isReportPipe(output)) {
+                                    boolean avcPayload = engine.equals(RecoveryProbe.AVC_PAYLOAD_WORKER);
+                                    if ((remux || avcPayload) && !isReportPipe(output)) {
                                         close(input);
                                         close(output);
                                         close(payload);
+                                        close(reference);
                                         return true;
                                     }
                                     String rejection =
@@ -91,6 +96,7 @@ public final class BinaryWorkerService extends Service {
                                                                     && !engine.equals("recovery-avc")
                                                                     && !engine.equals(RecoveryProbe.CARVE_WORKER)
                                                                     && !remux
+                                                                    && !avcPayload
                                                                     && !engine.equals(RecoveryDecodeEngine.WORKER)
                                                             ? "Unsupported worker engine"
                                                             : activeRequest != null
@@ -100,9 +106,9 @@ public final class BinaryWorkerService extends Service {
                                                                     : null;
                                     boolean archive = engine.equals("archive");
                                     int member = data.getInt("member", -1);
-                                    boolean expectsPayload = remux || (archive && member >= 0);
+                                    boolean expectsPayload = remux || avcPayload || (archive && member >= 0);
                                     if (rejection == null && (expectsPayload != (payload != null)
-                                            || (archive && member < -1)))
+                                            || avcPayload != (reference != null) || (archive && member < -1)))
                                         rejection = "Unexpected or missing worker payload descriptor";
                                     AnalysisTimeLimits.Request limits = null;
                                     try {
@@ -124,6 +130,7 @@ public final class BinaryWorkerService extends Service {
                                                 input,
                                                 output,
                                                 payload,
+                                                reference,
                                                 engine,
                                                 offset,
                                                 length,
@@ -141,6 +148,7 @@ public final class BinaryWorkerService extends Service {
                                                                 input,
                                                                 output,
                                                                 payload,
+                                                                reference,
                                                                 engine,
                                                                 offset,
                                                                 length,
@@ -157,6 +165,7 @@ public final class BinaryWorkerService extends Service {
             ParcelFileDescriptor input,
             ParcelFileDescriptor output,
             ParcelFileDescriptor payload,
+            ParcelFileDescriptor reference,
             String engine,
             long offset,
             long length,
@@ -165,6 +174,7 @@ public final class BinaryWorkerService extends Service {
             String rejection) {
         try (ParcelFileDescriptor source = input;
                 ParcelFileDescriptor destination = payload;
+                ParcelFileDescriptor referenceFd = reference;
                 OutputStream target = new ParcelFileDescriptor.AutoCloseOutputStream(output);
                 Closeable ownership = () -> releaseRequest(request)) {
             String result;
@@ -183,6 +193,8 @@ public final class BinaryWorkerService extends Service {
                                             offset,
                                             length,
                                             member);
+                } else if (engine.equals(RecoveryProbe.AVC_PAYLOAD_WORKER)) {
+                    result = recoverAvcPayload(source, referenceFd, destination, offset, length);
                 } else if (engine.equals(RecoveryDecodeEngine.REMUX_WORKER)) {
                     if (!RecoveryDecodeEngine.AVAILABLE)
                         throw new IOException("FFmpeg MP4 rebuild unavailable: " + RecoveryDecodeEngine.ERROR);
@@ -299,6 +311,41 @@ public final class BinaryWorkerService extends Service {
         } catch (ErrnoException failure) {
             return false;
         }
+    }
+
+    private static String recoverAvcPayload(ParcelFileDescriptor source, ParcelFileDescriptor reference,
+            ParcelFileDescriptor destination, long offset, long length) throws Exception {
+        FileDescriptor output = destination.getFileDescriptor();
+        StructStat sourceInfo = readOnlyRegular(source), referenceInfo = readOnlyRegular(reference);
+        StructStat outputInfo = Os.fstat(output);
+        int mode = Os.fcntlInt(output, OsConstants.F_GETFL, 0);
+        if (!OsConstants.S_ISREG(outputInfo.st_mode) || outputInfo.st_size != 0
+                || (mode & OsConstants.O_ACCMODE) != OsConstants.O_WRONLY
+                || (mode & OsConstants.O_APPEND) != 0 || Os.lseek(output, 0, OsConstants.SEEK_CUR) != 0
+                || aliases(outputInfo, sourceInfo) || aliases(outputInfo, referenceInfo))
+            throw new IOException("AVC recovery output must be a separate empty regular file");
+        long deadline = SystemClock.elapsedRealtime() + 25000;
+        try (ParcelFileDescriptor.AutoCloseInputStream input = new ParcelFileDescriptor.AutoCloseInputStream(
+                        ParcelFileDescriptor.dup(source.getFileDescriptor()));
+                ParcelFileDescriptor.AutoCloseInputStream ref = new ParcelFileDescriptor.AutoCloseInputStream(
+                        ParcelFileDescriptor.dup(reference.getFileDescriptor()));
+                OutputStream sink = new ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.dup(output))) {
+            return RecoveryProbe.avcPayload(input.getChannel(), ref.getChannel(), sink, offset, length,
+                    () -> SystemClock.elapsedRealtime() >= deadline);
+        }
+    }
+
+    private static StructStat readOnlyRegular(ParcelFileDescriptor descriptor) throws Exception {
+        FileDescriptor fd = descriptor.getFileDescriptor();
+        StructStat info = Os.fstat(fd);
+        int mode = Os.fcntlInt(fd, OsConstants.F_GETFL, 0);
+        if (!OsConstants.S_ISREG(info.st_mode) || (mode & OsConstants.O_ACCMODE) != OsConstants.O_RDONLY)
+            throw new IOException("AVC recovery input must be a read-only regular file");
+        return info;
+    }
+
+    private static boolean aliases(StructStat a, StructStat b) {
+        return a.st_dev == b.st_dev && a.st_ino == b.st_ino;
     }
 
     private static void close(ParcelFileDescriptor value) {

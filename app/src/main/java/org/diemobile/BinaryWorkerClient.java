@@ -36,6 +36,7 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner {
                 && !engine.equals("recovery-adts")
                 && !engine.equals("recovery-avc")
                 && !engine.equals(RecoveryProbe.CARVE_WORKER)
+                && !engine.equals(RecoveryProbe.AVC_PAYLOAD_WORKER)
                 && !engine.equals(RecoveryDecodeEngine.REMUX_WORKER)
                 && !engine.equals(RecoveryDecodeEngine.WORKER))
             throw new IllegalArgumentException("Unknown binary worker engine");
@@ -91,6 +92,16 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner {
         return request(input, output, range.offset, range.length, -1, stop);
     }
 
+    String recoverAvcPayload(File input, FileRange range, File reference, File output, BooleanSupplier stop)
+            throws Exception {
+        if (!engine.equals(RecoveryProbe.AVC_PAYLOAD_WORKER) || !output.isFile() || output.length() != 0
+                || input.getCanonicalFile().equals(output.getCanonicalFile())
+                || reference.getCanonicalFile().equals(output.getCanonicalFile()))
+            throw new IOException("AVC payload recovery requires a separate empty private output");
+        range.requireCurrentLength(input.length());
+        return request(input, output, reference, range.offset, range.length, -1, stop, null);
+    }
+
     @Override
     public String inspect(File input, long offset, long length, BooleanSupplier stop)
             throws Exception {
@@ -128,6 +139,11 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner {
     }
 
     private String request(File input, File destination, long offset, long length, int member,
+            BooleanSupplier stop, BooleanSupplier pause) throws Exception {
+        return request(input, destination, null, offset, length, member, stop, pause);
+    }
+
+    private String request(File input, File destination, File reference, long offset, long length, int member,
             BooleanSupplier stop, BooleanSupplier pause) throws Exception {
         if (Looper.myLooper() == Looper.getMainLooper())
             throw new IOException("Binary worker client must run off the UI thread");
@@ -242,7 +258,9 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner {
                             destination == null
                                     ? null
                                     : ParcelFileDescriptor.open(
-                                            destination, ParcelFileDescriptor.MODE_WRITE_ONLY)) {
+                                            destination, ParcelFileDescriptor.MODE_WRITE_ONLY);
+                    ParcelFileDescriptor referenceFd = reference == null ? null
+                            : ParcelFileDescriptor.open(reference, ParcelFileDescriptor.MODE_READ_ONLY)) {
                 Message request = Message.obtain(null, BinaryWorkerService.RUN);
                 Bundle arguments = request.getData();
                 arguments.putString("token", token);
@@ -251,6 +269,7 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner {
                 arguments.putParcelable("input", source);
                 arguments.putParcelable("output", pipe[1]);
                 arguments.putParcelable("payload", payload);
+                arguments.putParcelable("reference", referenceFd);
                 arguments.putLong("offset", offset);
                 arguments.putLong("length", length);
                 arguments.putInt("member", member);

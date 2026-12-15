@@ -6,10 +6,14 @@ import org.diemobile.recovery.FragmentLayout;
 import org.diemobile.recovery.FragmentCarve;
 import org.diemobile.recovery.AdtsScan;
 import org.diemobile.recovery.AnnexBScan;
+import org.diemobile.recovery.AvcReference;
+import org.diemobile.recovery.AvcSampleRecovery;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.nio.channels.FileChannel;
+import java.io.OutputStream;
+import java.security.MessageDigest;
 import java.util.function.BooleanSupplier;
 
 /** JSON adapter for the descriptor-only structural scan. */
@@ -17,6 +21,7 @@ final class RecoveryProbe {
     static final int DEFAULT_BOX_LIMIT = 4096;
     static final int MAX_BOX_LIMIT = 65536;
     static final String CARVE_WORKER = "recovery-fragments";
+    static final String AVC_PAYLOAD_WORKER = "recovery-avc-payload";
 
     static String scan(FileChannel input, int limit, BooleanSupplier cancelled) throws Exception {
         if (limit < 1 || limit > MAX_BOX_LIMIT)
@@ -87,5 +92,21 @@ final class RecoveryProbe {
                 .put("examinedAnchors", report.examinedAnchors)
                 .put("rejectedAnchors", report.examinedAnchors - report.pairs.size())
                 .put("pairs", pairs).toString();
+    }
+
+    static String avcPayload(FileChannel input, FileChannel reference, OutputStream output,
+            long offset, long length, BooleanSupplier cancelled) throws Exception {
+        AvcReference config = AvcReference.read(reference, cancelled);
+        byte[] record = config.configurationRecord();
+        String configHash = Inspector.toHex(MessageDigest.getInstance("SHA-256").digest(record));
+        AvcSampleRecovery.Report result = AvcSampleRecovery.recover(input, offset, length, config, output, cancelled);
+        boolean recovered = result.idrUnits > 0;
+        return new JSONObject().put("ok", recovered).put("strategy", "reference-avcc-to-annex-b")
+                .put("offset", offset).put("length", length).put("stopOffset", result.stopOffset)
+                .put("stop", result.stop.name()).put("nalLengthBytes", config.lengthBytes)
+                .put("referenceConfigOffset", config.offset).put("referenceConfigBytes", record.length)
+                .put("referenceConfigSha256", configHash).put("referencePrefixBytes", result.referenceBytes)
+                .put("units", result.units).put("idrUnits", result.idrUnits)
+                .put("outputBytes", recovered ? result.outputBytes : 0).toString();
     }
 }

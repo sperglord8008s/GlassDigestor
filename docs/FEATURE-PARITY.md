@@ -162,6 +162,10 @@ The MP4 rebuild action copies supported video and audio packets into a fresh
 container. A damaged tail can yield a finalized prefix when the track metadata
 is readable. Host fixtures verify packet hashes, timestamps and decoded frames.
 
+The reference-assisted AVC action can recover a contiguous H.264 run even
+when the damaged MP4 has lost its movie box. It records the inserted parameter
+sets, exact source span and strict decode outcome with its Annex B derivative.
+
 See the [implementation checklist](glass-recover-checklist.md),
 [capability matrix](glass-recover-capabilities.md) and
 [continuation](glass-recover-continuation.md) for the dedicated feature branch.

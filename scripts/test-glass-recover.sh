@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-only
-set -eu
+set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-javac --release 11 -d "$tmp" app/src/main/java/org/diemobile/recovery/*.java tests/RecoveryTest.java tests/FragmentRecoveryTest.java tests/AdtsRecoveryTest.java tests/AnnexBRecoveryTest.java
+javac --release 11 -d "$tmp" app/src/main/java/org/diemobile/recovery/*.java tests/RecoveryTest.java tests/FragmentRecoveryTest.java tests/AdtsRecoveryTest.java tests/AnnexBRecoveryTest.java tests/AvcPayloadRecoveryTest.java
 if command -v ffmpeg >/dev/null && command -v python3 >/dev/null; then
   ffmpeg -v error -f lavfi -i 'color=blue:s=64x64:r=5:d=1' -c:v mpeg4 "$tmp/healthy.mp4"
   python3 - "$tmp/healthy.mp4" "$tmp/broken.mp4" <<'PY'
@@ -110,6 +110,39 @@ PYVIDEO
   test "$(grep -c '^0,' "$tmp/recovered.avcframes")" -eq 5
   cmp "$tmp/original.avcframes" "$tmp/recovered.avcframes"
   echo 'PASS: container-independent AVC recovery preserves all 5 decoded frame hashes'
+
+  for kind in original reference different; do
+    input='testsrc2=s=96x64:r=8:d=2'
+    params=sps-id=0
+    if [[ $kind != original ]]; then input='color=blue:s=96x64:r=8:d=2'; fi
+    if [[ $kind == different ]]; then params=sps-id=3; fi
+    ffmpeg -v error -f lavfi -i "$input" -c:v libx264 -g 8 -bf 2 -x264-params "$params" "$tmp/avcc-$kind.mp4"
+  done
+  python3 - "$tmp" <<'PYAVCC'
+import pathlib, struct, sys
+root = pathlib.Path(sys.argv[1])
+original = (root / "avcc-original.mp4").read_bytes()
+position = 0
+while position < len(original):
+    size, kind = struct.unpack_from(">I4s", original, position)
+    assert 8 <= size <= len(original) - position
+    if kind == b"moov":
+        assert position + size == len(original)
+        (root / "avcc-missing-moov.mp4").write_bytes(original[:position])
+        break
+    position += size
+else:
+    raise AssertionError("moov not found")
+PYAVCC
+  java -cp "$tmp" org.diemobile.recovery.AvcPayloadRecoveryTest "$tmp"
+  for path in avcc-original.mp4 avcc-recovered.h264 avcc-prefix.h264; do
+    ffmpeg -v error -xerror -i "$tmp/$path" -map 0:v:0 -f framemd5 - \
+      | awk -F, '!/^#/ {gsub(/ /,"",$NF); print $NF}' > "$tmp/$path.hashes"
+  done
+  test "$(wc -l < "$tmp/avcc-recovered.h264.hashes")" -eq 16
+  cmp "$tmp/avcc-original.mp4.hashes" "$tmp/avcc-recovered.h264.hashes"
+  test "$(wc -l < "$tmp/avcc-prefix.h264.hashes")" -gt 0
+  echo 'PASS: reference-assisted recovery of a missing-moov MP4 matches all 16 original video frames'
 
 else
   java -cp "$tmp" org.diemobile.recovery.RecoveryTest
