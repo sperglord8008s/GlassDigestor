@@ -26,6 +26,7 @@ CHECKS = {
     "isolated-photorec-large-mpeg-pack-retention",
     "isolated-recovery-truncated-media-range",
     "recovery-checkpoint-atomic-replacement",
+    "isolated-reference-avc-payload-recovery",
 }
 MAX_REPORT_BYTES = 64 * 1024 * 1024
 REPORT_READ_ATTEMPTS = 3
