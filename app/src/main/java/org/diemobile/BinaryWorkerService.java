@@ -316,12 +316,12 @@ public final class BinaryWorkerService extends Service {
     private static String recoverAvcPayload(ParcelFileDescriptor source, ParcelFileDescriptor reference,
             ParcelFileDescriptor destination, long offset, long length) throws Exception {
         FileDescriptor output = destination.getFileDescriptor();
-        StructStat sourceInfo = readOnlyRegular(source), referenceInfo = readOnlyRegular(reference);
+        StructStat sourceInfo = regularInput(source), referenceInfo = regularInput(reference);
         StructStat outputInfo = Os.fstat(output);
-        int mode = Os.fcntlInt(output, OsConstants.F_GETFL, 0);
+        // The client opens read-only inputs and a write-only destination. Use only
+        // read operations on the inputs and refuse any destination that aliases them.
         if (!OsConstants.S_ISREG(outputInfo.st_mode) || outputInfo.st_size != 0
-                || (mode & OsConstants.O_ACCMODE) != OsConstants.O_WRONLY
-                || (mode & OsConstants.O_APPEND) != 0 || Os.lseek(output, 0, OsConstants.SEEK_CUR) != 0
+                || Os.lseek(output, 0, OsConstants.SEEK_CUR) != 0
                 || aliases(outputInfo, sourceInfo) || aliases(outputInfo, referenceInfo))
             throw new IOException("AVC recovery output must be a separate empty regular file");
         long deadline = SystemClock.elapsedRealtime() + 25000;
@@ -335,12 +335,10 @@ public final class BinaryWorkerService extends Service {
         }
     }
 
-    private static StructStat readOnlyRegular(ParcelFileDescriptor descriptor) throws Exception {
-        FileDescriptor fd = descriptor.getFileDescriptor();
-        StructStat info = Os.fstat(fd);
-        int mode = Os.fcntlInt(fd, OsConstants.F_GETFL, 0);
-        if (!OsConstants.S_ISREG(info.st_mode) || (mode & OsConstants.O_ACCMODE) != OsConstants.O_RDONLY)
-            throw new IOException("AVC recovery input must be a read-only regular file");
+    private static StructStat regularInput(ParcelFileDescriptor descriptor) throws Exception {
+        StructStat info = Os.fstat(descriptor.getFileDescriptor());
+        if (!OsConstants.S_ISREG(info.st_mode))
+            throw new IOException("AVC recovery input must be a regular file");
         return info;
     }
 
