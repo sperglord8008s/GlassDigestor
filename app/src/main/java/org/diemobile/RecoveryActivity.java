@@ -13,6 +13,7 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 
 import org.diemobile.recovery.ReferencePlan;
+import static org.diemobile.RecoveryProbe.facts;
 import org.diemobile.recovery.AdtsScan;
 import org.diemobile.recovery.AvcSampleRecovery;
 import org.diemobile.recovery.FragmentCarve;
@@ -21,10 +22,8 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Collections;
 import java.util.concurrent.ExecutorService;
@@ -32,9 +31,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class RecoveryActivity extends Activity {
-    private static final int SOURCE = 1, REFERENCES = 2, EXPORT = 3;
-    private static final int MAX_REFERENCES = 16;
-    private static final int MAX_SOURCES = 16;
+    private static final int SOURCE = 1, REFERENCES = 2, EXPORT = 3, BATCH_FOLDER = 4;
+    private static final int MAX_REFERENCES = RecoveryBatch.MAX_FILES;
+    private static final int MAX_SOURCES = RecoveryBatch.MAX_FILES;
     private static final int MAX_SCAN_PASSES = 8;
     private static final int PROJECT_BOX_BUDGET = 131072;
     private static final long SNAPSHOT_BUDGET = 8L * 1024 * 1024 * 1024;
@@ -63,6 +62,36 @@ public final class RecoveryActivity extends Activity {
     private int minimumAudioFrames = AdtsScan.DEFAULT_MIN_FRAMES;
     private String status = "";
     private long offset, length;
+    private final android.os.Handler batchUpdates = new android.os.Handler(android.os.Looper.getMainLooper());
+    private android.widget.TextView batchLabel;
+    private boolean awaitingBatch;
+    private final Runnable refreshBatch = new Runnable() {
+        @Override public void run() {
+            if (isDestroyed() || isFinishing()) return;
+            if (RecoveryBatchService.running) {
+                awaitingBatch = false;
+                if (batchLabel == null) render();
+                if (batchLabel != null) batchLabel.setText(RecoveryBatchService.status);
+            } else if (awaitingBatch && !RecoveryBatchService.status.isEmpty()) {
+                awaitingBatch = false;
+                render();
+            } else if (!awaitingBatch && batchLabel != null) {
+                render();
+            }
+            if (awaitingBatch || RecoveryBatchService.running) batchUpdates.postDelayed(this, 1000);
+        }
+    };
+
+    @Override protected void onResume() {
+        super.onResume();
+        batchUpdates.removeCallbacks(refreshBatch);
+        refreshBatch.run();
+    }
+
+    @Override protected void onPause() {
+        batchUpdates.removeCallbacks(refreshBatch);
+        super.onPause();
+    }
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -102,6 +131,15 @@ public final class RecoveryActivity extends Activity {
         scroll.addView(pane);
         setContentView(scroll);
         pane.addView(WorkbenchUi.section(this, "Glass Recover"));
+        batchLabel = null;
+        if (RecoveryBatchService.running || awaitingBatch) {
+            batchLabel = WorkbenchUi.prose(this, awaitingBatch ? "Starting automatic recovery…" : RecoveryBatchService.status);
+            pane.addView(batchLabel);
+            button("Cancel automatic recovery", RecoveryBatchService::cancel);
+            note("Completed files stay in the chosen folder. You can leave this screen while the job runs.");
+            return;
+        }
+        if (!RecoveryBatchService.status.isEmpty()) note(RecoveryBatchService.status);
         if (!status.isEmpty()) note(status);
         if (busy) {
             if (pauseScan != null && !pauseScan.get() && !stopped) {
@@ -122,12 +160,35 @@ public final class RecoveryActivity extends Activity {
         if (hasCheckpoint && report == null)
             button("Resume last analysis", this::restoreAnalysis);
         if (hasCheckpoint) button("Clear saved analysis", this::clearSavedAnalysis);
-        button("Choose damaged files (" + sources.size() + ")", () -> pick(SOURCE));
-        button("Choose reference files (" + refs.size() + ")", () -> pick(REFERENCES));
+        note("Add up to 64 damaged files and 64 working examples. Additional selections keep earlier files.");
+        button("Add damaged files (" + sources.size() + ")", () -> pick(SOURCE));
+        if (!sources.isEmpty()) button("Clear damaged files", () -> { sources.clear(); render(); });
+        button("Add working references (" + refs.size() + ")", () -> pick(REFERENCES));
         if (!refs.isEmpty()) button("Clear references", () -> { refs.clear(); render(); });
         EditText limit = number("Maximum top-level boxes", boxLimit);
-        note("Top-level boxes per file, subject to a shared project budget of 131,072 rows. A box-limit stop leaves the remaining bytes unexamined.");
+        note("Interactive analysis shares 131,072 box rows across the project. Automatic recovery applies the selected limit to each file separately.");
         button("Reset box limit", () -> limit.setText(Integer.toString(RecoveryProbe.DEFAULT_BOX_LIMIT)));
+        if (!sources.isEmpty()) {
+            pane.addView(WorkbenchUi.section(this, "Automatic recovery"));
+            note(sources.size() + " damaged × " + refs.size() + " working = " + (sources.size() * refs.size())
+                    + " pairings. Every source also gets standalone repair, audio, video and file carving. "
+                    + "Choosing a folder starts the job. A new subfolder holds the recovered files and manifest. "
+                    + "Large runs may take hours and use substantial storage. Each input can be up to 8 GiB.");
+            button("Choose export folder and recover all", () -> {
+                try {
+                    int value = Integer.parseInt(limit.getText().toString());
+                    if (value < 1 || value > RecoveryProbe.MAX_BOX_LIMIT) throw new NumberFormatException();
+                    boxLimit = value;
+                    startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                                    | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION),
+                            BATCH_FOLDER);
+                } catch (NumberFormatException error) {
+                    limit.setError("Enter a box limit from 1 to " + RecoveryProbe.MAX_BOX_LIMIT);
+                }
+            });
+            pane.addView(WorkbenchUi.section(this, "Interactive analysis"));
+        }
         if (!sources.isEmpty()) button("Analyze sources and references", () -> {
             try {
                 int value = Integer.parseInt(limit.getText().toString());
@@ -957,6 +1018,34 @@ public final class RecoveryActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == BATCH_FOLDER) {
+            if (result != RESULT_OK || data == null || data.getData() == null || sources.isEmpty()) return;
+            Uri tree = data.getData();
+            try {
+                getContentResolver().takePersistableUriPermission(tree,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            } catch (SecurityException ignored) {
+                // Providers may offer only task-scoped access.
+            }
+            try {
+                if (!RecoveryBatchService.running) {
+                    RecoveryBatchService.status = "";
+                    awaitingBatch = true;
+                    startForegroundService(new Intent(this, RecoveryBatchService.class).setData(tree)
+                            .putParcelableArrayListExtra("sources", new ArrayList<>(sources))
+                            .putParcelableArrayListExtra("references", new ArrayList<>(refs))
+                            .putExtra("boxLimit", boxLimit));
+                    batchUpdates.removeCallbacks(refreshBatch);
+                    batchUpdates.postDelayed(refreshBatch, 500);
+                }
+                status = "";
+            } catch (RuntimeException failure) {
+                awaitingBatch = false;
+                status = "Automatic recovery could not start. " + failure;
+            }
+            render();
+            return;
+        }
         if (request == EXPORT) {
             PreparedExport staged = export;
             export = null;
@@ -994,8 +1083,10 @@ public final class RecoveryActivity extends Activity {
             }
         } else if (data.getData() != null) selected.add(data.getData());
         int maximum = request == SOURCE ? MAX_SOURCES : MAX_REFERENCES;
-        if (selected.size() > maximum) {
-            status = "Select at most " + maximum + " files for this role.";
+        ArrayList<Uri> destination = request == SOURCE ? sources : refs;
+        selected.removeAll(destination);
+        if (destination.size() + selected.size() > maximum) {
+            status = "Selection unchanged. Add up to " + (maximum - destination.size()) + " more files for this role.";
         } else if (!selected.isEmpty()) {
             for (Uri uri : selected) {
                 try {
@@ -1004,10 +1095,8 @@ public final class RecoveryActivity extends Activity {
                     // The provider may grant only the active session.
                 }
             }
-            ArrayList<Uri> destination = request == SOURCE ? sources : refs;
-            destination.clear();
             destination.addAll(selected);
-            status = "Selection updated. Analyze to capture these inputs.";
+            status = "Selection updated. Start automatic recovery or analyze to capture these inputs.";
         }
         render();
     }
@@ -1025,13 +1114,13 @@ public final class RecoveryActivity extends Activity {
                 long remaining = SNAPSHOT_BUDGET;
                 for (Uri uri : references) {
                     try (InputSnapshot input = acquire(uri, remaining)) {
-                        JSONObject row = analyzeInput(uri, input, limit);
+                        JSONObject row = RecoveryDocuments.analyzeInput(this, () -> stopped, uri, input, limit);
                         candidates.add(new ReferencePlan.Candidate(Integer.toString(referenceRows.length()), facts(row)));
                         referenceRows.put(row);
                     } catch (Exception error) {
                         EvidenceRows.check(() -> stopped);
                         candidates.add(new ReferencePlan.Candidate(Integer.toString(referenceRows.length()), facts(new JSONObject())));
-                        referenceRows.put(new JSONObject().put("name", name(uri)).put("error", error.toString()));
+                        referenceRows.put(new JSONObject().put("name", RecoveryDocuments.name(this, uri)).put("error", error.toString()));
                     }
                 }
                 for (Uri uri : damaged) {
@@ -1041,11 +1130,11 @@ public final class RecoveryActivity extends Activity {
                         input = acquire(uri, remaining);
                         captured.add(input);
                         remaining -= input.size;
-                        row = analyzeInput(uri, input, limit);
+                        row = RecoveryDocuments.analyzeInput(this, () -> stopped, uri, input, limit);
                     } catch (Exception error) {
                         EvidenceRows.check(() -> stopped);
                         if (input == null) captured.add(null);
-                        row = new JSONObject().put("name", name(uri)).put("error", error.toString());
+                        row = new JSONObject().put("name", RecoveryDocuments.name(this, uri)).put("error", error.toString());
                         if (input != null) row.put("sha256", input.sha256).put("size", input.size);
                     }
                     JSONArray order = new JSONArray();
@@ -1174,75 +1263,8 @@ public final class RecoveryActivity extends Activity {
         });
     }
 
-    private JSONObject analyzeInput(Uri uri, InputSnapshot input, int limit) throws Exception {
-        JSONObject row = new JSONObject().put("name", name(uri)).put("size", input.size)
-                .put("sha256", input.sha256);
-        try (BinaryWorkerClient worker = new BinaryWorkerClient(this, "recovery")) {
-            row.put("structure", new JSONObject(worker.scanRecovery(input.file, limit, () -> stopped)));
-        } catch (Exception error) {
-            EvidenceRows.check(() -> stopped);
-            row.put("error", error.toString());
-        }
-        if (input.size > MpvDocument.MAX_INPUT_BYTES) {
-            return row.put("metadataStatus", "Input exceeds the existing MPV metadata budget");
-        }
-        try (BinaryWorkerClient worker = new BinaryWorkerClient(this, "mpv")) {
-            JSONObject metadata = new JSONObject(worker.scan(input.file, () -> stopped));
-            JSONObject observed = new JSONObject();
-            JSONArray properties = metadata.optJSONArray("properties");
-            if (metadata.optBoolean("ok") && properties != null) {
-                List<String> fields = Arrays.asList("video-codec", "audio-codec", "width", "height", "track-list");
-                for (int i = 0; i < properties.length(); i++) {
-                    JSONObject property = properties.getJSONObject(i);
-                    String key = property.getString("name");
-                    if (fields.contains(key)) {
-                        if (property.toString().length() <= 256 * 1024) observed.put(key, property);
-                        else observed.put(key, new JSONObject().put("status", "omitted-by-budget"));
-                    }
-                }
-                row.put("metadata", observed);
-            } else row.put("metadataStatus", metadata.optString("error", "No media metadata"));
-        } catch (Exception error) {
-            EvidenceRows.check(() -> stopped);
-            row.put("metadataStatus", error.toString());
-        }
-        return row;
-    }
-
-    private static JSONObject node(JSONObject row, String name) {
-        JSONObject metadata = row.optJSONObject("metadata");
-        JSONObject property = metadata == null ? null : metadata.optJSONObject(name);
-        JSONObject value = property == null ? null : property.optJSONObject("node");
-        return value == null ? new JSONObject() : value;
-    }
-
-    private static String codec(JSONObject row, String property) {
-        Object value = node(row, property).opt("value");
-        return value instanceof String && !((String) value).isEmpty() ? (String) value : null;
-    }
-
-    private static ReferencePlan.Facts facts(JSONObject row) {
-        int width = node(row, "width").optInt("value"), height = node(row, "height").optInt("value");
-        return new ReferencePlan.Facts(codec(row, "video-codec"),
-                null, null, codec(row, "audio-codec"),
-                width > 0 ? width : null, height > 0 ? height : null);
-    }
-
-    private String name(Uri uri) {
-        try (android.database.Cursor cursor = getContentResolver().query(uri,
-                new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
-            if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) return cursor.getString(0);
-        } catch (RuntimeException ignored) {
-            // Provider file names are optional.
-        }
-        return "Selected document";
-    }
-
     private InputSnapshot acquire(Uri uri, long maximum) throws Exception {
-        try (InputStream stream = getContentResolver().openInputStream(uri)) {
-            if (stream == null) throw new IOException("Selected document is unavailable");
-            return InputSnapshot.acquire(stream, directory, maximum, () -> stopped);
-        }
+        return RecoveryDocuments.acquire(this, uri, directory, maximum, () -> stopped);
     }
 
     private interface Operation { Runnable run() throws Exception; }

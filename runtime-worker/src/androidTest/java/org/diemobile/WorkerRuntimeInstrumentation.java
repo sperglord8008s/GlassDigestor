@@ -1000,13 +1000,24 @@ public final class WorkerRuntimeInstrumentation extends Instrumentation {
             byte[] chunks = java.nio.ByteBuffer.allocate(23).put(source).putLong(-1L)
                     .putInt(idr.length).put(idr).array();
             write(input, chunks);
+            JSONObject observed;
+            try (BinaryWorkerClient scanner = new BinaryWorkerClient(target, "recovery")) {
+                observed = new JSONObject(scanner.scanRecovery(ref, 32, () -> false)).getJSONObject("avcConfig");
+            }
+            int configStart = observed.getInt("offset");
+            byte[] selected = Arrays.copyOfRange(reference, configStart, configStart + observed.getInt("length"));
+            require(Arrays.equals(config, selected), "Wrong reference configuration range");
+            File compact = new File(directory, "reference-avcc.bin");
+            write(compact, selected);
             File searched = File.createTempFile("recovery-avcc-search-", ".h264", directory);
             try (BinaryWorkerClient client = new BinaryWorkerClient(target, engine)) {
                 JSONObject found = new JSONObject(client.recoverAvcPayload(input,
-                        new FileRange(chunks.length, 0, chunks.length), ref, searched, true, () -> false));
+                        new FileRange(chunks.length, 0, chunks.length), compact, searched, true, true, () -> false));
                 worker(found, engine);
                 byte[] joined = java.nio.ByteBuffer.allocate(27).put(expected).putInt(1).put(idr).array();
                 require(found.getBoolean("ok") && found.getInt("skippedBytes") == 11
+                                && observed.getString("sha256").equals(found.getString("referenceConfigSha256"))
+                                && Arrays.equals(selected, read(compact))
                                 && found.getJSONArray("spans").length() == 2
                                 && found.getJSONArray("spans").getJSONObject(1).getInt("offset") == 17
                                 && Arrays.equals(joined, java.nio.file.Files.readAllBytes(searched.toPath()))
@@ -1016,6 +1027,7 @@ public final class WorkerRuntimeInstrumentation extends Instrumentation {
                 record("isolated-avc-slice-search", found);
             } finally {
                 searched.delete();
+                compact.delete();
             }
         } finally {
             output.delete();

@@ -2,7 +2,8 @@
 
 | Capability | Scope on the feature branch | Verification |
 | --- | --- | --- |
-| Documents and source identity | Up to 16 damaged and 16 reference documents. SHA-256 on bounded private snapshots. Reference snapshots are temporary. A fragment trial reacquires and rehashes its reference. | Host fragment inputs remain byte-identical. SAF and provider behavior require device verification. |
+| Documents and source identity | Up to 64 damaged and 64 reference documents. SHA-256 on bounded private snapshots. Reference snapshots are temporary. A fragment trial reacquires and rehashes its reference. | Host fragment inputs remain byte-identical. SAF and provider behavior require device verification. |
+| [Automatic recovery](glass-recover-batch.md) | One folder selection starts a foreground job. It runs standalone repair and carving, ranks and visits every pair, tries supported fragment and AVC methods, and writes unique files per source with a JSON Lines manifest. | Host scheduler with 50 × 50 distinct document identities, 5,000 real JNI timing calls, cancellation, unavailable inputs and individual strategy failures. Physical device folder providers, long jobs and process death remain open. |
 | Structural analysis | ISO BMFF top-level boxes, physical extents, truncation, incomplete scans and possible missing movie box. Narrow nested checks recognize a split fMP4 layout. | Generated MP4 with removed movie box and malformed header fixtures. New isolated-worker instrumentation case is configured. |
 | Reference analysis | Bounded libmpv codec/track metadata, dimensions and stable ranking of all references. Unobserved metadata stays unknown. | Starter ranking and neutral unknowns covered on host. Android libmpv path requires verification. |
 | Exact stored bytes | Selected ranges including incomplete mdat payloads. Whole source retained during the active workbench session. | Host range coverage in shared infrastructure. Device exports pending. |

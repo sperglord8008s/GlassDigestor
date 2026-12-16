@@ -2,6 +2,7 @@
 package org.diemobile;
 
 import org.diemobile.recovery.IsoBmffScan;
+import org.diemobile.recovery.ReferencePlan;
 import org.diemobile.recovery.FragmentLayout;
 import org.diemobile.recovery.FragmentCarve;
 import org.diemobile.recovery.AdtsScan;
@@ -35,13 +36,45 @@ final class RecoveryProbe {
                     .put("headerSize", box.headerSize).put("extendsToEof", box.extendsToEof)
                     .put("complete", box.complete()));
         }
-        return new JSONObject().put("ok", true).put("strategy", "iso-bmff-top-level")
+        JSONObject avc = new JSONObject();
+        if (result.containsComplete("moov")) {
+            try {
+                AvcReference config = AvcReference.read(input, cancelled);
+                byte[] record = config.configurationRecord();
+                avc.put("offset", config.offset).put("length", record.length).put("nalLengthBytes", config.lengthBytes)
+                        .put("sha256", Inspector.toHex(MessageDigest.getInstance("SHA-256").digest(record)));
+            } catch (java.io.IOException unsupported) {
+                avc.put("error", unsupported.getMessage());
+            }
+        }
+        return new JSONObject().put("ok", true).put("strategy", "iso-bmff-top-level").put("avcConfig", avc)
                 .put("boxLimit", limit).put("fileSize", result.fileSize)
                 .put("stopOffset", result.stopOffset).put("stop", result.stop.name())
                 .put("mediaWithoutObservedMovieBox", result.mediaWithoutObservedMovieBox())
                 .put("initializationBytes", FragmentLayout.initializationLength(input, result, cancelled))
                 .put("relocatableFragments", FragmentLayout.isRelocatableSequence(input, result, cancelled))
                 .put("boxes", boxes).toString();
+    }
+
+    private static JSONObject node(JSONObject row, String name) {
+        JSONObject metadata = row.optJSONObject("metadata");
+        JSONObject property = metadata == null ? null : metadata.optJSONObject(name);
+        JSONObject value = property == null ? null : property.optJSONObject("node");
+        return value == null ? new JSONObject() : value;
+    }
+
+    private static String codec(JSONObject row, String property) {
+        Object value = node(row, property).opt("value");
+        return value instanceof String && !((String) value).isEmpty() ? (String) value : null;
+    }
+
+    static ReferencePlan.Facts facts(JSONObject row) {
+        int width = node(row, "width").optInt("value"), height = node(row, "height").optInt("value");
+        JSONObject structure = row.optJSONObject("structure");
+        JSONObject config = structure == null ? null : structure.optJSONObject("avcConfig");
+        return new ReferencePlan.Facts(codec(row, "video-codec"),
+                config != null && config.has("sha256") ? config.optString("sha256") : null, null, codec(row, "audio-codec"),
+                width > 0 ? width : null, height > 0 ? height : null);
     }
 
     static String adts(FileChannel input, long offset, long length, int minimum,
@@ -97,7 +130,12 @@ final class RecoveryProbe {
 
     static String avcPayload(FileChannel input, FileChannel reference, OutputStream output,
             long offset, long length, boolean search, BooleanSupplier cancelled) throws Exception {
-        AvcReference config = AvcReference.read(reference, cancelled);
+        return avcPayload(input, reference, output, offset, length, search, false, cancelled);
+    }
+
+    static String avcPayload(FileChannel input, FileChannel reference, OutputStream output,
+            long offset, long length, boolean search, boolean compact, BooleanSupplier cancelled) throws Exception {
+        AvcReference config = compact ? AvcReference.readRecord(reference) : AvcReference.read(reference, cancelled);
         byte[] record = config.configurationRecord();
         String configHash = Inspector.toHex(MessageDigest.getInstance("SHA-256").digest(record));
         JSONObject report = new JSONObject().put("offset", offset).put("length", length)

@@ -125,3 +125,15 @@ manual = frames("manual")
 assert manual[0] == [Fraction(i, 12) for i in range(24)] and manual[1] == frames("interleaved")[1]
 print("12 fps manual override preserves picture order and every decoded hash")
 PYORDER
+
+ffmpeg -v error -f lavfi -i 'testsrc2=s=64x48:r=8:d=0.25' -c:v libx264 -bf 0 "$tmp/batch-original.mp4"
+ffmpeg -v error -f lavfi -i 'color=green:s=64x48:r=8:d=0.25' -c:v libx264 -bf 0 "$tmp/batch-ref.mp4"
+javac --release 11 -cp "$tmp:$json_test_jar" -d "$tmp" \
+  app/src/main/java/org/diemobile/{InputSnapshot,RecoveryBatch,RecoveryFragmentTrials,RecoveryCarveExport}.java \
+  tests/RecoveryBatchTest.java
+java -Xmx192m --add-opens java.base/java.io=ALL-UNNAMED -Djava.library.path="$library" \
+  -cp "$tmp:$json_test_jar" org.diemobile.RecoveryBatchTest "$tmp"
+for clip in "$tmp/batch-original.mp4" "$tmp"/batch-results/49-*-search-estimated-*.mp4; do
+  ffmpeg -v error -xerror -i "$clip" -map 0:v:0 -f framemd5 - | grep '^0,' > "$clip.hashes"
+done
+cmp "$tmp/batch-original.mp4.hashes" "$tmp"/batch-results/49-*-search-estimated-*.mp4.hashes

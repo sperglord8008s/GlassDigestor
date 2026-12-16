@@ -8,7 +8,10 @@ records the supported scope and validation boundaries.
 ## Workbench and source handling
 
 - [x] Add a dedicated Glass Recover activity on `feature/glass-recover`.
-- [x] Select multiple damaged documents and reference documents with SAF.
+- [x] Add up to 64 damaged documents and 64 working references with SAF.
+- [x] Start automatic analysis and every supported recovery strategy from a
+  single folder selection. Process every source/reference pairing and record
+  rejected, unavailable and duplicate outcomes alongside the exported files.
 - [x] Acquire bounded, private snapshots and hash every captured source.
 - [x] Run descriptor-based structural analysis in the existing isolated worker.
 - [x] Inspect physical ISO BMFF ranges, export exact ranges, and hand off to Gallerize.
@@ -71,6 +74,7 @@ records the supported scope and validation boundaries.
 - [x] Pause and retain AAC/ADTS and H.264 Annex B scan passes with linked
   continuation ranges and boundary uncertainty.
 - [ ] Add durable trial and partial decode state, managed storage/thermal budgets
-  and foreground jobs.
+  and automatic batch resumption after process death. Automatic recovery now
+  uses a foreground service and retains files as it goes.
 - [ ] Expand ground-truth damage classes and score additional public fixtures.
 - [ ] Run full Android/host gates and audit reproducible APK and corresponding source.

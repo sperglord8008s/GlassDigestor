@@ -196,8 +196,8 @@ public final class BinaryWorkerService extends Service {
                                             length,
                                             member);
                 } else if (engine.equals(RecoveryProbe.AVC_PAYLOAD_WORKER)) {
-                    if (member != 0 && member != 1) throw new IOException("Invalid AVC recovery mode");
-                    result = recoverAvcPayload(source, referenceFd, destination, offset, length, member == 1);
+                    if (member < 0 || member > 3) throw new IOException("Invalid AVC recovery mode");
+                    result = recoverAvcPayload(source, referenceFd, destination, offset, length, member);
                 } else if (engine.equals(RecoveryDecodeEngine.TIMED_AVC_WORKER)) {
                     if (offset != 0 || source.getStatSize() != length)
                         throw new IOException("Timed AVC input must be a complete private derivative");
@@ -324,7 +324,7 @@ public final class BinaryWorkerService extends Service {
     }
 
     private static String recoverAvcPayload(ParcelFileDescriptor source, ParcelFileDescriptor reference,
-            ParcelFileDescriptor destination, long offset, long length, boolean search) throws Exception {
+            ParcelFileDescriptor destination, long offset, long length, int mode) throws Exception {
         FileDescriptor output = destination.getFileDescriptor();
         StructStat sourceInfo = regularInput(source), referenceInfo = regularInput(reference);
         StructStat outputInfo = Os.fstat(output);
@@ -340,7 +340,8 @@ public final class BinaryWorkerService extends Service {
                 ParcelFileDescriptor.AutoCloseInputStream ref = new ParcelFileDescriptor.AutoCloseInputStream(
                         ParcelFileDescriptor.dup(reference.getFileDescriptor()));
                 OutputStream sink = new ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.dup(output))) {
-            return RecoveryProbe.avcPayload(input.getChannel(), ref.getChannel(), sink, offset, length, search,
+            return RecoveryProbe.avcPayload(input.getChannel(), ref.getChannel(), sink, offset, length,
+                    (mode & 1) != 0, (mode & 2) != 0,
                     () -> SystemClock.elapsedRealtime() >= deadline);
         }
     }

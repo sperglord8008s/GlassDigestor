@@ -70,8 +70,8 @@ public final class AvcSliceCarve {
 
     private Stop search(FileChannel source, long end, AvcReference reference, OutputStream output,
             BooleanSupplier cancelled) throws IOException {
-        ByteBuffer window = ByteBuffer.allocate(BLOCK + 5);
-        ByteBuffer unit = ByteBuffer.allocate(AvcSampleRecovery.MAX_NAL_BYTES);
+        ByteBuffer window = ByteBuffer.allocate((int)Math.min(BLOCK + 5, end - position));
+        ByteBuffer unit = ByteBuffer.allocate((int)Math.min(AvcSampleRecovery.MAX_NAL_BYTES, end - position));
         long nextBlock = position, base = position;
         while (end - position >= 6) {
             if (cancelled.getAsBoolean()) return Stop.INTERRUPTED;

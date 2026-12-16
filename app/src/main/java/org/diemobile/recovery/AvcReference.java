@@ -87,6 +87,13 @@ public final class AvcReference {
         return found;
     }
 
+    /** A batch retains only the exact avcC payload, then validates it again in the worker. */
+    public static AvcReference readRecord(FileChannel input) throws IOException {
+        long size = input.size();
+        if (size < 7 || size > MAX_CONFIG_BYTES) throw malformed();
+        return new AvcReference(0, read(input, 0, (int)size, size).array());
+    }
+
     public byte[] configurationRecord() { return record.clone(); }
 
     private static IsoBmffScan.Report scan(FileChannel input, long begin, long end, BooleanSupplier stop)

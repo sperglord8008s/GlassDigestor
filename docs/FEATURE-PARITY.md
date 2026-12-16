@@ -150,6 +150,13 @@ compatibility. Detailed build/test commands and current next steps stay in
 
 ## Glass Recover workbench
 
+[Automatic recovery](glass-recover-batch.md) accepts 64 damaged documents
+and 64 examples. A foreground job visits every pairing and runs standalone
+strategies once per source or scan window. It exports individual files and a
+streamed manifest into a new SAF folder. The host 50 × 50 fixture checked all
+2,500 pairings, both reference AVC paths, duplicate outputs and cancellation.
+Real SAF providers and background service lifetime need handset verification.
+
 AAC/ADTS and H.264 Annex B candidates support bounded isolated libav software
 decoding. Candidate reports keep codec output counts, selected-range coverage
 and partial results with the first failure. ARM64 device verification is open.

@@ -95,12 +95,17 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner {
 
     String recoverAvcPayload(File input, FileRange range, File reference, File output, boolean search,
             BooleanSupplier stop) throws Exception {
+        return recoverAvcPayload(input, range, reference, output, search, false, stop);
+    }
+
+    String recoverAvcPayload(File input, FileRange range, File reference, File output, boolean search,
+            boolean compact, BooleanSupplier stop) throws Exception {
         if (!engine.equals(RecoveryProbe.AVC_PAYLOAD_WORKER) || !output.isFile() || output.length() != 0
                 || input.getCanonicalFile().equals(output.getCanonicalFile())
                 || reference.getCanonicalFile().equals(output.getCanonicalFile()))
             throw new IOException("AVC payload recovery requires a separate empty private output");
         range.requireCurrentLength(input.length());
-        return request(input, output, reference, range.offset, range.length, search ? 1 : 0, stop, null, 0);
+        return request(input, output, reference, range.offset, range.length, (search ? 1 : 0) | (compact ? 2 : 0), stop, null, 0);
     }
 
     String timedAvc(File input, File output, int prefixBytes, int fps, BooleanSupplier stop) throws Exception {

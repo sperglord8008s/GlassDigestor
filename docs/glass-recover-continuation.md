@@ -13,6 +13,12 @@ and [capability matrix](glass-recover-capabilities.md) define the remaining work
   The activity uses `BinaryWorkerClient` for recovery strategies and MPV.
 - `RecoveryActivity` owns SAF pickers, read-only private snapshots, analysis and
   manual tools. It uses `PreparedExport` and hands private snapshots to Gallerize.
+- [Automatic recovery](glass-recover-batch.md) is independent of the interactive
+  checkpoint. `RecoveryBatchService` runs a single user-initiated foreground job.
+  `RecoveryBatch` schedules each source and every reference combination.
+  `RecoveryDocuments` and `RecoveryBatchEngine` acquire input and dispatch
+  isolated work. `RecoveryBatchFolder` creates SAF documents and writes the log.
+  The host matrix runs from `scripts/test-recovery-decode.sh`.
 - `RecoveryCheckpoint` commits the analysis, recovery outcomes and private SAF
   handles in Android's no-backup directory. Resume reacquires damaged sources
   and checks size and SHA-256. AAC/ADTS and H.264 Annex B scans can pause
