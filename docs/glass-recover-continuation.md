@@ -1,6 +1,6 @@
 # Glass Recover continuation
 
-Work from `feature/glass-recover`, based on `main` at `2209322e`. Keep
+Glass Recover is part of `main`. Start with the [project map](PROJECT-MAP.md). Keep
 the application ID `org.diemobile` and release APK identities. The original
 [design contract](glass-recover-design.md), [checklist](glass-recover-checklist.md)
 and [capability matrix](glass-recover-capabilities.md) define the remaining work.

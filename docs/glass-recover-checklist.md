@@ -7,7 +7,7 @@ records the supported scope and validation boundaries.
 
 ## Workbench and source handling
 
-- [x] Add a dedicated Glass Recover activity on `feature/glass-recover`.
+- [x] Open the dedicated Glass Recover activity from the main screen.
 - [x] Add up to 64 damaged documents and 64 working references with SAF.
 - [x] Start automatic analysis and every supported recovery strategy from a
   single folder selection. Process every source/reference pairing and record

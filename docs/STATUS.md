@@ -3,6 +3,27 @@
 **GlassDigestor** is the canonical product and repository. [Project map](PROJECT-MAP.md)
 explains the code; [continuation](continuation.md) records reproducible commands.
 
+## Current development build
+
+**`main` · 0.6.0-pre-alpha.21 / code 27** includes the detective artwork,
+Glass Recover and platform-first MPV still previews in the same app.
+[Download a development APK](../README.md#install) or inspect the
+[Android and host checks](https://github.com/sperglord8008s/GlassDigestor/actions/workflows/android.yml?query=branch%3Amain)
+and [worker tests](https://github.com/sperglord8008s/GlassDigestor/actions/workflows/android-worker-runtime.yml?query=branch%3Amain)
+for the revision you are using.
+
+- [Automatic recovery](glass-recover-batch.md) accepts up to 64 damaged files
+  and 64 working examples. It checks all readable pairs and exports individual
+  files by source, with a manifest of attempts, duplicates and failures.
+- [Manual recovery](glass-recover-capabilities.md) includes MP4 packet copying,
+  fragment carving, AAC and H.264 extraction, reference-assisted slice recovery
+  and silent MP4 reconstruction with estimated timing.
+- [MPV stills](media-still-previews.md) use a separate raster output. The worker
+  checks report writes against input, reference, payload and raster descriptors.
+  The x86 emulator suite covers 19 contracts across Android APIs 26 and 35.
+  The lab does not load native MPV. ARM64 execution, long background jobs
+  and real document-provider behavior still need handset testing.
+
 ## Published save point
 
 [**0.6.0-pre-alpha.20 / code 26**](https://github.com/sperglord8008s/GlassDigestor/releases/tag/v0.6.0-pre-alpha.20),
@@ -36,15 +57,15 @@ Production ARM64/full UI/SAF/all-codec/fragmented recovery and full desktop pari
 remain separate incomplete acceptance targets. [Current checklist](FEATURE-PARITY.md).
 Previous release assets remain immutable fallbacks.
 
-## Active pass: MPV still-image fallback
+## MPV integration history
 
-Pre-alpha.21 / code 27 is under integration on `codex/mpv-image-fallback`.
+The MPV preview work originated in [#25](https://github.com/sperglord8008s/GlassDigestor/pull/25).
 Platform decoders run first; bounded isolated MPV stills and an explicit mode
 extend image/video/archive previews while keeping observations separate.
 Actual host FFV1/TIFF/PPM pixels, display/sample-aspect bounds, 61 independent
 model/raster checks, ARM64 JNI and corresponding-source checks pass. All 274
 host Android cases passed at `3976f94`; all 31 focused cases pass after the
-worker completion fix at `512f032`. Fresh full CI remains required.
+worker completion fix at `512f032`. See the current checks above for subsequent revisions.
 
 Review corrections reject non-decoder media errors and unsafe report aliases.
 Fortified host compilation exposed an ignored rollback result; checked cleanup
@@ -53,18 +74,10 @@ EOF is now ordered after main-thread ownership release and data cleanup, with
 deterministic blocked-write/same-token/cancellation tests. Runtime failures retain
 bounded replies and current focus snapshots without retrying the operation.
 
-Both API 26/35 PR captures pass all 14 contracts at an exact-tree-equivalent
-source, but a separate API 26 push fails immediate recovery and a main API 35
-capture fails its real-focus prerequisite. Both failed artifacts are retained;
-release acceptance requires fresh gates after the corrections. Actual Android
-MPV, ARM64 handset/full UI/SAF/playback remain unverified. The x86 laboratory
-contains no native MPV. [Contract](media-still-previews.md).
-
-Main is integrated; the completed recovery branch is removed after ancestry
-verification. MPV work is isolated from the released capture. Earlier merged
-branch heads were consolidated without losing commits, and the original
-experiment remains at `savepoint/mpv-frame-foundation-0ef94d3`.
-[Branch record](history/branch-consolidation-2026-11-25.json).
+The [original test record](verification/pre-alpha21-development-3976f94.json)
+includes the failed API 26 immediate-recovery and API 35 focus captures.
+The [earlier consolidation](history/branch-consolidation-2026-11-25.json)
+retained the original experiment at `savepoint/mpv-frame-foundation-0ef94d3`.
 
 The remaining 29 CFReDS images, fragmented reconstruction, broader format/
 knowledge coverage and desktop comparison stay on the queue. The catalog

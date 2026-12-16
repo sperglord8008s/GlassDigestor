@@ -10,7 +10,7 @@ acceptance. Partial coverage and pending work remain explicit below.
 | Baseline | Verified scope | Still pending |
 | --- | --- | --- |
 | Published [pre-alpha.20 / code 26](https://github.com/sperglord8008s/GlassDigestor/releases/tag/v0.6.0-pre-alpha.20), source `691a4b1` | All 241 host Android cases; five source and PR jobs; combined app/laboratory assembly, lint and APK signature/offline/static alignment; all 13 actual x86 API 26/35 contracts. All 14 public assets, original CI files and 118 source-ZIP members independently audited. [Release receipt](verification/pre-alpha20-release.json), [platform receipt](verification/android-worker-runtime-691a4b1.json). | Production ARM64 handset, full UI, real SAF, actual 16 KiB runtime and full desktop parity. |
-| Current pre-alpha.21 MPV pass | Real host MPV pixels/SAR/video, 61 model/raster checks, earlier 274-case host suite and 31 focused cases after completion fixes; ARM64 JNI and source bundles pass. [Contract](media-still-previews.md). | Fresh full CI/API 26/35 acceptance after fortified-cleanup, report-publication and failure-diagnostic corrections. Positive14-contract PR captures coexist with a retained intermittent push failure; actual Android MPV/ARM64/full UI/SAF remain unverified. |
+| Pre-alpha.21 development on `main` | Real host MPV pixels/SAR/video, 61 model/raster checks, earlier 274-case host suite and 31 focused cases after completion fixes; ARM64 JNI and source bundles pass. [Contract](media-still-previews.md). | See [main checks](https://github.com/sperglord8008s/GlassDigestor/actions?query=branch%3Amain) for the combined build and 19 worker contracts, including [Glass Recover](#glass-recover-workbench). Android MPV, ARM64, full UI and SAF acceptance remain open. |
 
 The L0_Video run exports 86 actual files, including a duplicate exact AVI and
 79 additional unscored exports. Original PhotoRec occurrences, ordering,
@@ -183,5 +183,5 @@ variable frame timing, false matches and missing pictures remain open issues.
 
 See the [implementation checklist](glass-recover-checklist.md),
 [capability matrix](glass-recover-capabilities.md) and
-[continuation](glass-recover-continuation.md) for the dedicated feature branch.
+[continuation](glass-recover-continuation.md) for the workbench on `main`.
 The existing desktop parity and published release gates remain independent.

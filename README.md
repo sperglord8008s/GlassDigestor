@@ -1,193 +1,148 @@
 <p align="center">
-  <img src="app/src/main/res/drawable-nodpi/detective_mark.webp" width="144" alt="GlassDigestor: a skeptical hand-drawn investigator" />
+  <img src="app/src/main/res/drawable-nodpi/detective_mark.webp" width="144" alt="GlassDigestor’s hand-drawn detective looking through a magnifying glass" />
 </p>
 <h1 align="center">GlassDigestor</h1>
-<p align="center"><strong>Open a file. Explore its contents.</strong><br/>An offline, free and open-source investigation workbench for Android.</p>
 <p align="center">
-  <a href="https://github.com/sperglord8008s/GlassDigestor/releases"><strong>Download a pre-alpha</strong></a> ·
-  <a href="docs/STATUS.md">Current status</a> ·
-  <a href="docs/PROJECT-MAP.md">Project map</a> ·
-  <a href="#recover-and-view-files">File recovery walkthrough</a> ·
-  <a href="docs/FEATURE-PARITY.md">Verified capabilities</a> ·
-  <a href="docs/continuation.md">Build & contribute</a>
+  <strong>Inspect files, recover damaged recordings and explore Android apps.</strong><br/>
+  Free and open source. Runs offline on your Android device.
 </p>
 <p align="center">
-  <a href="https://github.com/sperglord8008s/GlassDigestor/actions/workflows/android.yml"><img alt="Android and host checks" src="https://github.com/sperglord8008s/GlassDigestor/actions/workflows/android.yml/badge.svg?branch=main" /></a>
-  <img alt="Android 8.0+; ARM64" src="https://img.shields.io/badge/Android-8.0%2B_%C2%B7_ARM64-59e1ca?labelColor=101920" />
+  <a href="https://github.com/sperglord8008s/GlassDigestor/actions/workflows/android.yml?query=branch%3Amain+is%3Asuccess"><strong>Get the current APK</strong></a> &nbsp;·&nbsp;
+  <a href="#recover-and-view-files">Recover files</a> &nbsp;·&nbsp;
+  <a href="#explore-the-workbench">Explore the tools</a> &nbsp;·&nbsp;
+  <a href="docs/STATUS.md">Project status</a> &nbsp;·&nbsp;
+  <a href="#build-and-contribute">Contribute</a>
+</p>
+<p align="center">
+  <a href="https://github.com/sperglord8008s/GlassDigestor/actions/workflows/android.yml?query=branch%3Amain"><img alt="Android and host checks on main" src="https://github.com/sperglord8008s/GlassDigestor/actions/workflows/android.yml/badge.svg?branch=main" /></a>
+  <a href="https://github.com/sperglord8008s/GlassDigestor/actions/workflows/android-worker-runtime.yml?query=branch%3Amain"><img alt="Android worker tests on main" src="https://github.com/sperglord8008s/GlassDigestor/actions/workflows/android-worker-runtime.yml/badge.svg?branch=main" /></a>
+  <img alt="Android 8.0 or later on ARM64" src="https://img.shields.io/badge/Android-8.0%2B_%C2%B7_ARM64-59e1ca?labelColor=101920" />
   <a href="LICENSE"><img alt="GPL-3.0-only frontend" src="https://img.shields.io/badge/license-GPL--3.0--only-ffbc66?labelColor=101920" /></a>
 </p>
 
-GlassDigestor investigates files, embedded media, archives, executables and
-Android packages on your device. Technical facts, original records and
-expandable explanations are available together. Dense views, search, paging
-and complete exports support investigations beyond the first screen of results.
+A recording stops playing, an archive contains an unfamiliar file, or an APK mentions a
+domain you want to trace. GlassDigestor lets you follow each finding back to the
+original bytes, preview what survived and save a separate copy.
 
-**Offline analysis, no account, ads, telemetry or INTERNET permission.** Selected
-applications are inspected as data and never executed. Optional search and
-translation give selected text to your chosen browser only after an explicit
-action. Android's normal permissions determine accessible files and system data.
-
-## Recover and view files
-
-
-1. **Select a file → Gallerize.** PhotoRec and Binwalk inspect the owned input;
-   **Files** shows bounded recovered payloads, with images, audio/video,
-   documents and candidate text. Nested and overlapping findings stay available.
-2. **Tap a file to preview it.** Use **Save file** for an individual payload,
-   or **Export files (ZIP)** for actual files across every page in the selected
-   group. Extensions, MIME types, source coordinates and original findings are
-   retained. Hold a card for details and expert actions.
-3. **Open an archive to explore its contents.** The native browser identifies
-   supported archives from bytes, offers virtual folders and nested Back, and
-   acquires members by exact index. Use **Gallery** for
-   thumbnails, direct file saves and **Export files ZIP** for archive members.
-
-Platform image/audio/video, paged UTF-8, PDF and Hex viewers are available.
-PDFs have first-page thumbnails and Fit / Actual pixels reading with two-axis
-scrolling and retained page/view position.
-Unsupported codecs, unknown extents and extraction limits are explicit.
-Recognition alone does not establish a complete file boundary or full validity.
-
-[Recovered file gallery](docs/recovered-file-gallery.md) ·
-[Archive file gallery](docs/archive-file-gallery.md) ·
-[PDF recovery](docs/pdf-file-recovery.md) ·
-[PDF page previews](docs/pdf-page-previews.md) ·
-[Input limits and large-file checks](docs/input-budgets.md)
-
-### Recover many recordings automatically
-
-In **Glass Recover**, add up to **64 damaged files** and **64 working
-references**. You can add them in several selections. Tap **Choose export
-folder and recover all**. Selecting a folder starts analysis and recovery
-without further prompts. With 50 damaged files and 50 examples the job
-checks all 2,500 pairings. You can also run with no references.
-
-The new `Glass-Recover-…` folder contains individual files grouped by damaged
-source and a `manifest.jsonl` log. Each distinct output for that source is
-saved once. The log links duplicate attempts to their saved file and lists
-unsupported combinations, partial results, errors and skipped bytes.
-Cancellation keeps completed exports. Large jobs can run for hours and
-need space for snapshots and outputs. Android may stop long background jobs.
-[Automatic recovery, limits and results](docs/glass-recover-batch.md)
-
-### Salvage an MP4 with a missing movie box
-
-In **Glass Recover**, add the damaged recording and a healthy MP4
-recorded with the same H.264 settings. Analyze them, select the stored media
-payload or a range up to 64 MiB, then choose **Search for H.264 across gaps**.
-This can find slices between audio chunks or after damaged bytes. Use
-**Recover contiguous H.264** when you already know the start of a video run.
-
-Save the ZIP for the raw H.264 and its source map. If all recovered pictures
-decode and can be timed, the ZIP also contains a silent MP4. Its constant
-frame rate comes from the reference H.264 configuration or your manual setting.
-The original timestamps, gaps in time and audio are unavailable in this mode.
-[Recovery capabilities and limits](docs/glass-recover-capabilities.md)
-
-## Follow interesting strings
-
-Open **Strings → Browse all strings / categories** or a DEX string group. Each match
-explains **why** it belongs to the selected category, highlights the exact token,
-and preserves its rule, source spans and original text. **Copy**, **Search…**
-and **Translate…** work on whole strings or exact matches. Choose a search or
-English-translation engine before the external browser receives any text.
-No query history or background submission is added.
-
-Minimum length and live filtering are beside Strings; Categories explains the
-grouped results. Binwalk has a visible 1–1800-second time limit, and Options
-provides About and a private debug log. Grids support zoom, pan and contiguous
-range selection. [Workbench controls](docs/workbench-usability.md).
-
-[Text actions, privacy and verification scope](docs/text-investigation-ui.md)
-
-## Explore deeper
-
-| Workbench | Tools |
-|---|---|
-| **Files & mixed blobs** | Detect It Easy signatures; PhotoRec/Binwalk discoveries; eight whole-file digests; classified strings, complete hex and configurable byte/entropy grids. |
-| **Media & metadata** | Bounded in-app previews; EXIF/XMP/raw metadata; MPV/FFmpeg codec, container, track and property inspection; exact payload and report exports. |
-| **PE, ELF & Mach-O** | Typed structures, maps, imports, exports, symbols, resources and disassembly, with supported links back to original bytes. |
-| **Android packages** | DEX/smali; compiled manifests/resources; APK signatures/certificates; captured base/split relationships; sourced SDK/tracker matching and practical package knowledge. |
-| **System & repeatable analysis** | Visible package/file/service inventory; captured normal-UID Binder records; scan profiles, document batches, byte/tree comparisons and complete scoped reports. |
-
-[Engine credits and detailed tools](docs/workbench-features.md) ·
-[Feature parity and remaining work](docs/FEATURE-PARITY.md)
+**Everything lives on [`main`](https://github.com/sperglord8008s/GlassDigestor/tree/main).**
+Glass Recover, MPV still previews and the Detect It Easy workbench ship in one development APK.
 
 ## Install
 
-Get an **ARM64 APK** from [GitHub Releases](https://github.com/sperglord8008s/GlassDigestor/releases),
-alongside its SHA-256, build manifest and corresponding-source bundles. Requires
-**Android 8.0 / API 26 or later**. Every checkpoint has a numbered version and
-source revision; tap the app title or **Options → About** to inspect it.
+| Choose a build | Where to get it |
+| --- | --- |
+| **Current development build** · includes automatic video recovery and MPV stills | Sign in to GitHub and open the newest [successful build on main](https://github.com/sperglord8008s/GlassDigestor/actions/workflows/android.yml?query=branch%3Amain+is%3Asuccess). Under **Artifacts**, download the ZIP ending in **`-arm64-debug`**. Extract the APK, SHA-256 file and build manifest. |
+| **Published checkpoint** · pre-alpha.20 | [Download the archived APK and sources](https://github.com/sperglord8008s/GlassDigestor/releases/tag/v0.6.0-pre-alpha.20). This earlier build predates Glass Recover and MPV still previews. |
 
-Current releases are debug testing builds. Check signer digests before updating:
-keys from separate CI runners can differ. Preserve your existing installation
-and data when keys differ. See [build identity and signing scope](docs/build-versioning.md).
+Use an **ARM64 device with Android 8.0 or later**. Check the APK against the included
+SHA-256 before installing. Tap the app title to see the build and source revision.
 
-**F-Droid:** not listed yet. [Packaging preparation](docs/fdroid.md) documents
-the MPV source-build, dependency, release and signing work needed for submission.
+> [!IMPORTANT]
+> These are debug-signed pre-alpha builds. Different builds can use different signing keys.
+> If Android rejects an update, keep the existing installation and back up your work
+> before considering an uninstall. [Build identity and signing](docs/build-versioning.md)
 
-## Verification
+## Recover and view files
 
-The published [pre-alpha.20 checkpoint](https://github.com/sperglord8008s/GlassDigestor/releases/tag/v0.6.0-pre-alpha.20)
-passed all five source CI jobs and **241 Android host tests**, using real native
-engines/parsers where documented. ARM64 compilation, lint, APK signatures,
-offline assets and static 16 KiB alignment are checked.
+### Run an automatic recovery
 
-**Thirteen actual Android contracts** passed on x86 API 26 and 35. Downloaded
-reports were independently checked against source, APK/library and report
-hashes. They include isolated worker transport/cancellation, archive extraction,
-bounded media observations, compiled declarations and exact recovery of a
-9,437,636-byte PDF, plus exact recovered two-page PDF rendering with independently
-known colors and geometry. A focused normal-UID window also checks exact raw
-UTF-16 copying, sensitive clipboard flags and seven engine URI encodings,
-without contacting an external service. The new large-archive contract checks
-20 MiB of exact decoded bytes through trusted cache aliases, retained origins
-and the actual isolated worker. A new normal-UID contract checks captured
-Binwalk settings, real Bundle/Parcel values and private diagnostic log privacy,
-links and retention. It does not run Binwalk JNI or the full interface.
-[Download-verified runtime checks](docs/verification/android-worker-runtime-691a4b1.json).
-A new isolated MPEG contract checks exact 9 MiB recovery, every pack row and
-source/descriptor ownership. The real NIST L0_Video host pipeline also exports
-6/6 reference files exactly; other corpus images remain unverified.
-All 14 public release assets and the original CI files were independently audited;
-[release receipt](docs/verification/pre-alpha20-release.json).
+1. Open **Glass Recover → Add damaged files**. Select up to **64 recordings**. You can reopen the picker to add more.
+2. Use **Add working references** for up to **64 healthy examples**. Recordings from the same camera and settings are especially useful. You can also run without examples.
+3. Tap **Choose export folder and recover all**. Confirm a folder to start the job. Progress and cancellation are available in Glass Recover.
 
-**Pre-alpha scope:** production ARM64 handset/SAF/UI acceptance, every media
-codec, arbitrary PDF/document support, fragmented recovery and full desktop Detect It Easy
-parity remain incomplete. A permission, signature or entropy measurement does
-not establish malicious behavior or safety. The
-[parity checklist](docs/FEATURE-PARITY.md) separates implementation, host checks
-and actual Android verification.
+**50 damaged recordings × 50 working examples = 2,500 comparisons.** The app tries every
+readable pair, including low-ranked matches. It runs independent recovery methods once
+per source or scan window. This includes copying readable MP4 packets, carving embedded
+files and fragments, and searching for AAC and H.264 data.
+
+Open the new **`Glass-Recover-…`** folder to find individual files grouped by damaged
+recording. Each distinct output is saved once per source. **`manifest.jsonl`** records
+which attempts produced each file, along with duplicates, partial results and failures.
+Cancellation leaves completed files in place.
+
+Large jobs can take hours and need storage for working copies and exports. Android
+can interrupt a long job. Automatic batches cannot resume yet. [Batch guide and limits](docs/glass-recover-batch.md)
+
+<details>
+<summary><strong>My MP4 lost its movie metadata. What can I save?</strong></summary>
+
+Add a healthy H.264 MP4 with matching settings. Analyze both files and select the
+damaged media payload or a range up to 64 MiB. Choose **Search for H.264 across gaps**
+to look between audio chunks and damaged bytes. Use **Recover contiguous H.264**
+when you know where a video run begins.
+
+Save the ZIP for raw H.264 and its source map. If the recovered pictures decode
+and can be timed, the ZIP also includes a silent MP4 with an estimated frame rate.
+This method cannot restore the original audio, timestamps or missing frames.
+[Recovery capabilities](docs/glass-recover-capabilities.md)
+
+</details>
+
+### Find files inside another file
+
+Choose **… → Gallerize → Files** to explore PhotoRec and Binwalk findings. Tap a
+card to preview it, then use **Save file** or **Export files (ZIP)**. For archives,
+open **Archive → Gallery** to browse individual members and nested folders.
+
+Android handles previews first. When a supported decoder declines an image or video,
+GlassDigestor can try an **MPV still image**. A recovered frame shows what the decoder
+could read. It cannot establish that the entire video plays.
+
+[Recovered files](docs/recovered-file-gallery.md) · [Archive gallery](docs/archive-file-gallery.md) ·
+[PDF pages](docs/pdf-page-previews.md) · [MPV previews](docs/media-still-previews.md) ·
+[Input limits](docs/input-budgets.md)
+
+## Explore the workbench
+
+| Start with | What you can learn |
+| --- | --- |
+| **Scan / Rescan** and **File info** | Identify formats with Detect It Easy, compare eight whole-file digests and inspect media tracks, EXIF and XMP metadata. |
+| **Strings**, **Hex** and **Entropy** | Find URLs, identifiers or other patterns, see why a string matched and inspect the surrounding bytes. |
+| **Tools** | Navigate PE, ELF and Mach-O structures, imports, symbols, resources, memory maps and disassembly. |
+| **APK / SDKs** and **Explore** | Inspect DEX and smali, manifests, resources, signing certificates, SDK matches, installed packages and visible services. |
+| **Batch** and **Reports** | Repeat scans with consistent settings, compare files and export detailed results across pages. |
+
+<details>
+<summary><strong>See the package browser and a highlighted string match</strong></summary>
+
+<p align="center">
+  <img src="docs/images/pre-alpha17-explore.png" width="252" alt="Two example apps with package IDs matching a filter" />
+  &nbsp;
+  <img src="docs/images/pre-alpha17-string-reason.png" width="256" alt="A CVE identifier highlighted in a string with the rule that matched it" />
+</p>
+
+These [host-rendered examples](docs/text-investigation-ui.md#host-rendered-examples)
+use sample data from pre-alpha.17. A matching string alone cannot establish a vulnerability.
+
+</details>
+
+**Privacy.** No account, ads, telemetry or Android `INTERNET` permission. The app
+reads selected applications as data and never launches them for inspection.
+**Search…** and **Translate…** send selected text to your browser only when you choose
+one of those actions. [How text actions work](docs/text-investigation-ui.md)
 
 ## Build and contribute
 
-Pinned toolchain: JDK 17, Gradle 8.11.1, SDK/build-tools 35, NDK 28.2.13676358,
-CMake 3.22.1 and Rust 1.90.0. Build-time dependency acquisition is separate from
-offline application use.
+Start with the [project map](docs/PROJECT-MAP.md), [build instructions](docs/continuation.md#reproduce-clean-builds)
+and [contributor guide](AGENTS.md). The build uses JDK 17, Gradle 8.11.1, Android SDK 35,
+NDK 28.2.13676358, CMake 3.22.1 and Rust 1.90.0.
 
-Start with [AGENTS.md](AGENTS.md), [design goals](docs/DESIGN-GOALS.md) and the
-[complete build/check/continuation guide](docs/continuation.md). Contributions
-are welcome: reproducible recovery fixtures, handset test reports, accessibility,
-source-audited engines, documentation and source-backed package knowledge.
-For bugs, include the build identifier, Android version, tool and observed error.
-Share sample bytes only when you have permission.
+The [feature checklist](docs/FEATURE-PARITY.md) separates host tests, Android emulator
+coverage and remaining device work. ARM64 handset testing, real document providers,
+broader codec support and full desktop Detect It Easy parity are still in progress.
 
-[Report an issue](https://github.com/sperglord8008s/GlassDigestor/issues) ·
-[Discuss a change in a pull request](https://github.com/sperglord8008s/GlassDigestor/pulls)
+[Report an issue](https://github.com/sperglord8008s/GlassDigestor/issues) with the build
+identifier, Android version, steps and observed result. Share samples only when you
+have permission. [Recovery development](docs/glass-recover-continuation.md) ·
+[Design goals](docs/DESIGN-GOALS.md) · [F-Droid preparation](docs/fdroid.md)
 
-## Open-source foundations
+---
 
-Detect It Easy / CDiE · Binwalk · PhotoRec · libarchive · libmpv / FFmpeg ·
-metadata-extractor / Adobe XMP · AOSP apksig · Google smali / baksmali ·
-Google binary-resources · RE2/J · LibChecker · UAD-NG.
+**GlassDigestor** was previously called **DiE Android**. It is an independent project
+with the same Android application ID, `org.diemobile`. It builds on Detect It Easy /
+CDiE, Binwalk, PhotoRec, libarchive, libmpv, FFmpeg and other
+[credited engines and data sources](docs/workbench-features.md#license).
 
-Frontend: **GPL-3.0-only**. Upstream components retain their own licenses;
-notices and corresponding-source information accompany the builds. Imported
-Exodus data has ODbL/DbCL terms. See [LICENSE](LICENSE),
-[component credits](docs/workbench-features.md#license) and
-[artwork provenance](docs/branding/README.md).
-
-Previously **DiE Android**. GlassDigestor is an independent application built
-around credited upstream engines. The old repository URL redirects here;
-the installed application ID remains `org.diemobile`.
+[GPL-3.0-only frontend](LICENSE) · [Artwork and logo](docs/branding/README.md) ·
+[Releases and corresponding sources](https://github.com/sperglord8008s/GlassDigestor/releases).
+Upstream components retain their own licenses. Imported Exodus data uses ODbL/DbCL terms.

@@ -4,9 +4,18 @@ Read [status](STATUS.md), [project map](PROJECT-MAP.md), [AGENTS.md](../AGENTS.m
 and required design/parity/workbench documents first. The checklist now contains
 current capabilities and gaps; historical release stories are archived.
 
-## Integrated and published baseline
+## Start on `main`
 
-Canonical repository: `sperglord8008s/GlassDigestor`. Main `a42b01b` merges PR #24.
+The shared Android project now includes the [Glass Recover workbench](glass-recover-continuation.md)
+and [MPV still previews](media-still-previews.md). The development version is
+**0.6.0-pre-alpha.21 / code 27**. The [main checks](https://github.com/sperglord8008s/GlassDigestor/actions?query=branch%3Amain)
+track the app build and the two Android worker runs. The combined runtime
+suite expects 19 checks per API level, including descriptor alias refusal,
+checkpoint replacement and AVC recovery.
+
+## Published baseline
+
+Canonical repository: `sperglord8008s/GlassDigestor`. Commit `a42b01b` merged PR #24.
 Published **pre-alpha.20 / code 26**, exact source `691a4b1`, passes both five-job
 source/PR gates (`45484857179` / `45484869594`), **241 host Android tests** and
 **13 actual x86 API 26/35 contracts** (`45484857222` / `45484869326`). Combined
@@ -35,14 +44,12 @@ Only this one of 30 images is acquired/pinned/scored. Fragmented/missing-data
 cases need separate reconstruction scoring; expected coordinates never guide
 production discovery. Continue the remaining corpus after media stability.
 
-## Active MPV still-image pass
+## MPV integration history
 
-The next pass is isolated in `/workspace/mpv-work`, branch
-`codex/mpv-image-fallback`, PR #25, **pre-alpha.21 / code 27**. It restores the
-archived frame foundation with SAR-aware allocation bounds, strict
-node/raster/event guards and a separate raster-descriptor worker protocol.
-Platform-first image/video/archive previews and explicit MPV stills retain
-separate observations. [Contract](media-still-previews.md).
+[PR #25](https://github.com/sperglord8008s/GlassDigestor/pull/25) added bounded
+frame capture, display and sample aspect checks before allocation and a
+separate raster descriptor. The merged worker also treats working recovery
+examples as read-only inputs and keeps video output separate from MPV pixels.
 
 All 274 host Android cases pass at `3976f94`; real host MPV/native-core tests,
 61 independent model checks, ARM64 JNI and complete source-bundle verification
@@ -66,12 +73,8 @@ The new harness preserves bounded replies before assertions and samples current
 resumed/attached/shown/focus state plus bounded failure-only window diagnostics.
 It retains the focus requirement and performs each clipboard/hash operation once.
 
-Root's local logs/receipts and original ZIPs are under
-`/workspace/work/runtime-evidence/{2209322,3976f94}` and `/workspace/attachments`.
-The clean native core is unchanged; local ARM64 Binwalk/archive/PhotoRec/MPV
-rebuilds also pass. Large regenerable CMake/IDE plans and Rust targets were
-reclaimed after preserving generated JNI/source identities and logs; clean CI
-must perform full assembly. The earlier working pre-alpha.20 APK remains loose.
+See the [retained verification record](verification/pre-alpha21-development-3976f94.json)
+for the historical failures and source identities.
 
 Retain test fixes splitting API26 into a fresh JNI fork, delegating framework
 drawables to the stock bitmap shadow and using readAllBytes for Android APIs.
@@ -84,12 +87,18 @@ experiment remains at `savepoint/mpv-frame-foundation-0ef94d3`.
 ## Reproduce clean builds
 
 Pinned JDK17, Gradle8.11.1, SDK/build-tools35, NDK28.2.13676358, CMake3.22.1,
-Rust1.90.0. Normal CI rebuilds native code from pinned inputs.
+Rust1.90.0. Host media checks also need FFmpeg and libmpv2. Follow the
+[Android workflow](../.github/workflows/android.yml) for the complete ordered
+dependency setup and source packaging. Normal CI rebuilds native code from pinned inputs.
 
 ```sh
 bash scripts/fetch-engine.sh
 bash scripts/test.sh
 bash scripts/test-native.sh
+bash scripts/test-glass-recover.sh
+bash scripts/build-recovery-decode.sh host
+bash scripts/test-recovery-decode.sh
+bash scripts/test-mpv.sh
 bash scripts/test-workbench-ui.sh
 ./gradlew --no-daemon :app:assembleDebug :app:lintDebug :runtime-worker:assembleDebug :runtime-worker:assembleDebugAndroidTest
 bash scripts/verify-apk.sh
@@ -122,8 +131,6 @@ Restore refuses an existing path; `--output /new/path.apk` makes a separate copy
 Recent18/19/20 APKs remain loose. Reclaim only documented regenerable outputs or
 verified duplicates. The216MiB Rust target was reclaimed after preserving exact
 host/generated JNI; source/binaries/APKs remain unchanged. Local unchanged-native
-reuse is a disk workaround; clean CI must rebuild. The next worktree links
-existing pinned inputs, but the checked resource parser is prepared independently
-because its preparer correctly refuses symlink targets. Runtime report-transfer
+reuse is a disk workaround; clean CI must rebuild. Prepare the checked resource parser independently because its preparer refuses symlink targets. Runtime report-transfer
 failure receipts and all current gates are retained under `/workspace/work`.
 Earlier commands remain in [history](history/development-through-pre-alpha18.md).

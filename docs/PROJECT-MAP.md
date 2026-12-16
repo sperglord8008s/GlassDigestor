@@ -1,7 +1,8 @@
 # Project map
 
-The repository and Android product are **GlassDigestor**. `main` holds integrated
-work; `codex/mpv-image-fallback` is the current working branch. Named
+Start from **[`main`](https://github.com/sperglord8008s/GlassDigestor/tree/main)** for
+the Android app, [Glass Recover](glass-recover-continuation.md) and
+[MPV still previews](media-still-previews.md). Named
 `savepoint/…` tags preserve unfinished experiments. Released APK/source tags are
 immutable numbered checkpoints. [Current status](STATUS.md) is the entry point.
 
@@ -10,10 +11,11 @@ immutable numbered checkpoints. [Current status](STATUS.md) is the entry point.
 | Location | Responsibility |
 | --- | --- |
 | `app/` | Production Android UI, input ownership, typed information and workflow models |
+| `app/src/main/java/org/diemobile/recovery/` | Recovery analysis, reference matching, batch scheduling and derivative generation |
 | `binary-engine/` | Pinned Binwalk integration and descriptor-based Rust JNI |
 | `carving-engine/` | Pinned PhotoRec format callbacks and bounded whole-blob discovery |
 | `archive-engine/` | Pinned libarchive/codecs and checked member acquisition |
-| `media-engine/` | Pinned MPV/FFmpeg metadata integration and source/notice contracts |
+| `media-engine/` | MPV metadata and still previews, private FFmpeg recovery decoder and MP4 muxer |
 | `hash-engine/` | Native streaming hashes |
 | `resource-engine/` | Source-built Android manifest/resource parsing |
 | `metadata-engine/` | Source-built metadata/EXIF parsing |

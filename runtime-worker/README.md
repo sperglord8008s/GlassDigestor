@@ -41,14 +41,14 @@ source/APK/library/report/transfer identities are retained in the
 The per-slice pending statements below describe their original development
 points; this baseline supersedes them.
 
-Pre-alpha.21 adds `isolated-report-source-alias-refusal-and-recovery` as a
-fourteenth contract. Valid, unsupported-engine and empty-source requests pass
+The combined pre-alpha.21 suite runs 19 contracts per API level. Five cover
+recovery and checkpoints. The additional `isolated-report-source-alias-refusal-and-recovery`
+contract checks the shared worker. Valid, unsupported-engine and empty-source requests pass
 independent read-only input/writable report descriptors for the same inode.
 Each must preserve every source byte, size, identity and open-description
 offset, produce no envelope, and allow a subsequent native hash on the same
 live connection/isolated UID. Report reads use a 30-second monotonic deadline
-and a 1 MiB cap. Host protocol tests and instrumentation compilation pass;
-fresh API 26/35 execution remains required. MPV native execution is a separate
+and a 1 MiB cap. See [API 26 and 35 runs](https://github.com/sperglord8008s/GlassDigestor/actions/workflows/android-worker-runtime.yml?query=branch%3Amain) for per-revision results. MPV native execution is a separate
 pending target; this x86 laboratory does not package the ARM64 media runtime.
 
 ## Reproduce
