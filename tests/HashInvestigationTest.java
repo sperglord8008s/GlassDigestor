@@ -44,6 +44,18 @@ public final class HashInvestigationTest {
     public static void main(String[] args) throws Exception {
         require(HashEngine.AVAILABLE,"Real host hash JNI unavailable");
         Path temporary=Path.of(args[0]);File file=temporary.resolve("input.bin").toFile(),cache=temporary.resolve("hash-inputs").toFile();
+        // Linux access bits must distinguish a borrowed read-only input from a writable reply.
+        Field descriptor=FileDescriptor.class.getDeclaredField("fd");
+        descriptor.setAccessible(true);
+        try (FileOutputStream out=new FileOutputStream(file);
+             FileInputStream in=new FileInputStream(file)) {
+            int read=HashEngine.descriptorFlags(descriptor.getInt(in.getFD()));
+            int write=HashEngine.descriptorFlags(descriptor.getInt(out.getFD()));
+            require(read>=0 && (read&3)==0 && write>=0 && (write&3)==1,"Worker descriptor access mode");
+            require(HashEngine.descriptorFlags(-1)==-1,"Invalid worker descriptor accepted");
+            out.write(123);
+            require(in.read()==123,"Descriptor inspection closed or moved a borrowed FD");
+        }
         Map<String,String> rfc=new LinkedHashMap<>();
         rfc.put("","31d6cfe0d16ae931b73c59d7e0c089c0");rfc.put("a","bde52cb31de33e46245e05fbdbd6fb24");
         rfc.put("abc","a448017aaf21d8525fc10ae87aa6729d");rfc.put("message digest","d9130a8164549fe818874806e1c7014b");

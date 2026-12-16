@@ -483,12 +483,22 @@ public final class BinaryWorkerService extends Service {
         DescriptorFacts inspect(ParcelFileDescriptor descriptor) throws IOException;
     }
 
+    private static int descriptorFlags(ParcelFileDescriptor descriptor) throws IOException, ErrnoException {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+            return Os.fcntlInt(descriptor.getFileDescriptor(), OsConstants.F_GETFL, 0);
+        if (!HashEngine.AVAILABLE)
+            throw new IOException("Worker descriptor checks unavailable: " + HashEngine.ERROR);
+        int flags = HashEngine.descriptorFlags(descriptor.getFd());
+        if (flags < 0) throw new IOException("Worker descriptor flags unavailable");
+        return flags;
+    }
+
     private static DescriptorFacts inspectDescriptor(ParcelFileDescriptor descriptor)
             throws IOException {
         try {
             return new DescriptorFacts(
                     Os.fstat(descriptor.getFileDescriptor()),
-                    Os.fcntlInt(descriptor.getFileDescriptor(), OsConstants.F_GETFL, 0));
+                    descriptorFlags(descriptor));
         } catch (ErrnoException | IllegalStateException invalid) {
             throw new IOException("Worker descriptor inspection failed", invalid);
         }
@@ -562,8 +572,8 @@ public final class BinaryWorkerService extends Service {
             StructStat source = Os.fstat(input.getFileDescriptor());
             StructStat pixels = Os.fstat(raster.getFileDescriptor());
             StructStat envelope = Os.fstat(report.getFileDescriptor());
-            int sourceFlags = Os.fcntlInt(input.getFileDescriptor(), OsConstants.F_GETFL, 0);
-            int pixelFlags = Os.fcntlInt(raster.getFileDescriptor(), OsConstants.F_GETFL, 0);
+            int sourceFlags = descriptorFlags(input);
+            int pixelFlags = descriptorFlags(raster);
             validateFrameDescriptorFacts(source, sourceFlags, pixels, pixelFlags, envelope);
         } catch (ErrnoException | IllegalStateException invalid) {
             throw new IOException("MPV frame descriptor validation failed", invalid);

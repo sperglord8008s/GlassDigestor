@@ -1,7 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include <jni.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <xxfclib/buf/xx_buf.h>
 #include "../../../../hash-engine/hashes.h"
+
+/* libdiehash is shared by the app and worker lab. F_GETFL is available in
+ * Bionic before Android exposed Os.fcntlInt through the public Java SDK. */
+JNIEXPORT jint JNICALL Java_org_diemobile_HashEngine_descriptorFlags(JNIEnv *env, jclass type, jint fd)
+{
+    int flags;
+    (void)env;
+    (void)type;
+    do {
+        flags = fcntl(fd, F_GETFL);
+    } while (flags == -1 && errno == EINTR);
+    return flags;
+}
 
 JNIEXPORT jbyteArray JNICALL Java_org_diemobile_HashEngine_probeFd(JNIEnv *env, jclass type, jint fd)
 {

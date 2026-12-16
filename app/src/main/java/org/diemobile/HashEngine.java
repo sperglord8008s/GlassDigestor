@@ -13,6 +13,8 @@ final class HashEngine {
         catch(LinkageError failure) { error=failure.toString(); }
         AVAILABLE=available;ERROR=error;
     }
+    /** F_GETFL on a borrowed worker descriptor. Returns -1 on failure. */
+    static native int descriptorFlags(int descriptor);
     private static native byte[] probeFd(int descriptor);
     static String scanFd(int descriptor) {
         byte[] bytes=probeFd(descriptor);
