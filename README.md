@@ -54,6 +54,36 @@ Recognition alone does not establish a complete file boundary or full validity.
 [PDF page previews](docs/pdf-page-previews.md) ·
 [Input limits and large-file checks](docs/input-budgets.md)
 
+### Recover many recordings automatically
+
+In **Glass Recover**, add up to **64 damaged files** and **64 working
+references**. You can add them in several selections. Tap **Choose export
+folder and recover all**. Selecting a folder starts analysis and recovery
+without further prompts. With 50 damaged files and 50 examples the job
+checks all 2,500 pairings. You can also run with no references.
+
+The new `Glass-Recover-…` folder contains individual files grouped by damaged
+source and a `manifest.jsonl` log. Each distinct output for that source is
+saved once. The log links duplicate attempts to their saved file and lists
+unsupported combinations, partial results, errors and skipped bytes.
+Cancellation keeps completed exports. Large jobs can run for hours and
+need space for snapshots and outputs. Android may stop long background jobs.
+[Automatic recovery, limits and results](docs/glass-recover-batch.md)
+
+### Salvage an MP4 with a missing movie box
+
+In **Glass Recover**, add the damaged recording and a healthy MP4
+recorded with the same H.264 settings. Analyze them, select the stored media
+payload or a range up to 64 MiB, then choose **Search for H.264 across gaps**.
+This can find slices between audio chunks or after damaged bytes. Use
+**Recover contiguous H.264** when you already know the start of a video run.
+
+Save the ZIP for the raw H.264 and its source map. If all recovered pictures
+decode and can be timed, the ZIP also contains a silent MP4. Its constant
+frame rate comes from the reference H.264 configuration or your manual setting.
+The original timestamps, gaps in time and audio are unavailable in this mode.
+[Recovery capabilities and limits](docs/glass-recover-capabilities.md)
+
 ## Follow interesting strings
 
 Open **Strings → Browse all strings / categories** or a DEX string group. Each match

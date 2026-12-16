@@ -3,13 +3,16 @@ Frontend and test adapters: GPL-3.0-only; see DiE-Android-LICENSE.txt.
 Corresponding source: https://github.com/sperglord8008s/GlassDigestor
 
 This separate test-only x86_64 application builds the unchanged production
-BinaryWorkerService/Client and hash/archive/PhotoRec JNI. It has no launcher or network
+BinaryWorkerService/Client and hash/archive/PhotoRec/recovery JNI. It has no launcher or network
 permission and is not the production ARM64 application. Java bridge references
 for other worker engines are compiled unchanged; their native libraries are
 not included and those engines are not exercised by this laboratory.
 
 CDiE/xxfclib and linked dependency licenses, including their original source
 subpaths, are retained in notices/. RHash MD4 notices are rhash-md4-1.4.5.txt.
+Recovery links a private FFmpeg build with GPL and version 3 enabled.
+The FFmpeg license and source notices are included in mpv-runtime.txt.
+The laboratory does not include the MPV player or its shared libraries.
 PhotoRec notices and original source headers are photorec-7.2.txt and
 photorec-source-headers.txt. Archive and codec licenses/headers are archive-codecs.txt and
 archive-source-headers.txt. Google's source-built binary resource parser and

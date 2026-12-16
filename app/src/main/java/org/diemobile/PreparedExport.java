@@ -97,7 +97,7 @@ final class PreparedExport {
         RangeAnalysis.copy(file, new FileRange(size, 0, size), output, cancelled);
     }
     void discard() { file.delete(); }
-    private static File create(File directory) throws IOException {
+    static File create(File directory) throws IOException {
         if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("Cannot create private export directory");
         return File.createTempFile("tool-export-", ".snapshot", directory);
     }

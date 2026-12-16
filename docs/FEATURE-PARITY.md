@@ -147,3 +147,41 @@ signatures before activation; immutable prior snapshots support rollback.
 Activation establishes neither every rule's correctness nor complete Qt/API
 compatibility. Detailed build/test commands and current next steps stay in
 [continuation](continuation.md), rather than accumulating release stories here.
+
+
+## Glass Recover workbench
+
+[Automatic recovery](glass-recover-batch.md) accepts 64 damaged documents
+and 64 examples. A foreground job visits every pairing and runs standalone
+strategies once per source or scan window. It exports individual files and a
+streamed manifest into a new SAF folder. The host 50 × 50 fixture checked all
+2,500 pairings, both reference AVC paths, duplicate outputs and cancellation.
+Real SAF providers and background service lifetime need handset verification.
+
+AAC/ADTS and H.264 Annex B candidates support bounded isolated libav software
+decoding. Candidate reports keep codec output counts, selected-range coverage
+and partial results with the first failure. ARM64 device verification is open.
+
+Fragment carving can recover sample-complete fMP4 pairs across broken box
+boundaries. It repairs an incomplete `mdat` header when the sample extents all
+survive and exports the derivative with a physical byte map.
+
+The MP4 rebuild action copies supported video and audio packets into a fresh
+container. A damaged tail can yield a finalized prefix when the track metadata
+is readable. Host fixtures verify packet hashes, timestamps and decoded frames.
+
+The reference-assisted AVC action can recover a contiguous H.264 run even
+when the damaged MP4 has lost its movie box. It records the inserted parameter
+sets, exact source span and strict decode outcome with its Annex B derivative.
+
+Four-byte length-prefixed H.264 slices can also be found across audio chunks
+and damaged bytes. The ZIP includes a silent MP4 if the strict decoder can
+establish a one-to-one packet and picture order and a constant rate is available.
+Host fixtures recovered 138 matching decoded frames and presentation times
+across three controlled recordings. Timings are estimates. Original audio,
+variable frame timing, false matches and missing pictures remain open issues.
+
+See the [implementation checklist](glass-recover-checklist.md),
+[capability matrix](glass-recover-capabilities.md) and
+[continuation](glass-recover-continuation.md) for the dedicated feature branch.
+The existing desktop parity and published release gates remain independent.

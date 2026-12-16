@@ -32,7 +32,15 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner, MpvFrameR
                 && !engine.equals("mpv-frame")
                 && !engine.equals("resources")
                 && !engine.equals("hashes")
-                && !engine.equals("archive"))
+                && !engine.equals("archive")
+                && !engine.equals("recovery")
+                && !engine.equals("recovery-adts")
+                && !engine.equals("recovery-avc")
+                && !engine.equals(RecoveryProbe.CARVE_WORKER)
+                && !engine.equals(RecoveryProbe.AVC_PAYLOAD_WORKER)
+                && !engine.equals(RecoveryDecodeEngine.TIMED_AVC_WORKER)
+                && !engine.equals(RecoveryDecodeEngine.REMUX_WORKER)
+                && !engine.equals(RecoveryDecodeEngine.WORKER))
             throw new IllegalArgumentException("Unknown binary worker engine");
         this.context = context.getApplicationContext();
         this.engine = engine;
@@ -42,14 +50,81 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner, MpvFrameR
     public String scan(File input, BooleanSupplier stop) throws Exception {
         if (engine.equals("mpv-frame"))
             throw new IOException("MPV frame requests require a separate raster output");
-        return request(input, null, 0, input.length(), -1, 0, stop);
+        return request(input, null, 0, input.length(), -1, stop);
+    }
+
+    String scanRecovery(File input, int boxLimit, BooleanSupplier stop) throws Exception {
+        if (!engine.equals("recovery"))
+            throw new IOException("Structural analysis requires the recovery worker");
+        return request(input, null, 0, input.length(), boxLimit, stop);
+    }
+
+    String scanAdts(File input, long offset, long length, int minimum,
+            BooleanSupplier stop, BooleanSupplier pause) throws Exception {
+        if (!engine.equals("recovery-adts"))
+            throw new IOException("ADTS analysis requires the ADTS worker");
+        return request(input, null, offset, length, minimum, stop, pause);
+    }
+
+    String scanAvc(File input, long offset, long length, BooleanSupplier stop, BooleanSupplier pause)
+            throws Exception {
+        if (!engine.equals("recovery-avc"))
+            throw new IOException("AVC analysis requires the Annex B worker");
+        return request(input, null, offset, length, -1, stop, pause);
+    }
+
+    String decodeRecovery(File input, FileRange range, boolean audio, BooleanSupplier stop) throws Exception {
+        if (!engine.equals(RecoveryDecodeEngine.WORKER))
+            throw new IOException("Recovery decoding requires the libav worker");
+        range.requireCurrentLength(input.length());
+        return request(input, null, range.offset, range.length, audio ? 0 : 1, stop);
+    }
+
+    String carveFragments(File input, FileRange range, BooleanSupplier stop) throws Exception {
+        if (!engine.equals(RecoveryProbe.CARVE_WORKER))
+            throw new IOException("Fragment carving requires the recovery worker");
+        range.requireCurrentLength(input.length());
+        return request(input, null, range.offset, range.length, -1, stop);
+    }
+
+    String remuxMp4(File input, FileRange range, File output, BooleanSupplier stop) throws Exception {
+        if (!engine.equals(RecoveryDecodeEngine.REMUX_WORKER) || !output.isFile() || output.length() != 0
+                || input.getCanonicalFile().equals(output.getCanonicalFile()))
+            throw new IOException("MP4 rebuild requires a separate empty private output");
+        range.requireCurrentLength(input.length());
+        range.requireOperationBudget();
+        return request(input, output, range.offset, range.length, -1, stop);
+    }
+
+    String recoverAvcPayload(File input, FileRange range, File reference, File output, boolean search,
+            BooleanSupplier stop) throws Exception {
+        return recoverAvcPayload(input, range, reference, output, search, false, stop);
+    }
+
+    String recoverAvcPayload(File input, FileRange range, File reference, File output, boolean search,
+            boolean compact, BooleanSupplier stop) throws Exception {
+        if (!engine.equals(RecoveryProbe.AVC_PAYLOAD_WORKER) || !output.isFile() || output.length() != 0
+                || input.getCanonicalFile().equals(output.getCanonicalFile())
+                || reference.getCanonicalFile().equals(output.getCanonicalFile()))
+            throw new IOException("AVC payload recovery requires a separate empty private output");
+        range.requireCurrentLength(input.length());
+        return request(input, output, reference, range.offset, range.length, (search ? 1 : 0) | (compact ? 2 : 0), stop, null, 0, 0);
+    }
+
+    String timedAvc(File input, File output, int prefixBytes, int fps, BooleanSupplier stop) throws Exception {
+        if (!engine.equals(RecoveryDecodeEngine.TIMED_AVC_WORKER) || !output.isFile() || output.length() != 0
+                || input.getCanonicalFile().equals(output.getCanonicalFile()))
+            throw new IOException("Timed AVC recovery requires a separate empty private output");
+        if (prefixBytes <= 0 || prefixBytes >= input.length() || fps < 0 || fps > RecoveryDecodeEngine.MAX_FPS)
+            throw new IOException("Invalid AVC configuration length or frame rate");
+        return request(input, output, null, 0, input.length(), prefixBytes, stop, null, fps, 0);
     }
 
     @Override
     public String inspect(File input, long offset, long length, BooleanSupplier stop)
             throws Exception {
         requireArchive();
-        return request(input, null, offset, length, -1, 0, stop);
+        return request(input, null, offset, length, -1, stop);
     }
 
     @Override
@@ -62,7 +137,7 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner, MpvFrameR
                 || output.length() != 0
                 || input.getCanonicalFile().equals(output.getCanonicalFile()))
             throw new IOException("Archive output must be a separate empty private file");
-        return request(input, output, offset, length, member, 0, stop);
+        return request(input, output, offset, length, member, stop);
     }
 
     @Override
@@ -83,7 +158,8 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner, MpvFrameR
                                         output.getAbsoluteFile().getParentFile().getCanonicalFile(),
                                         output.getName())))
             throw new IOException("MPV frame needs a bounded input and separate fresh raster file");
-        return request(input, output, 0, input.length(), -1, maximumDimensionPixels, stop);
+        return request(input, output, null, 0, input.length(), -1, stop, null, 0,
+                maximumDimensionPixels);
     }
 
     private void requireArchive() throws IOException {
@@ -97,9 +173,18 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner, MpvFrameR
             long offset,
             long length,
             int member,
-            int maximumDimensionPixels,
             BooleanSupplier stop)
             throws Exception {
+        return request(input, destination, offset, length, member, stop, null);
+    }
+
+    private String request(File input, File destination, long offset, long length, int member,
+            BooleanSupplier stop, BooleanSupplier pause) throws Exception {
+        return request(input, destination, null, offset, length, member, stop, pause, 0, 0);
+    }
+
+    private String request(File input, File destination, File reference, long offset, long length, int member,
+            BooleanSupplier stop, BooleanSupplier pause, int fpsOverride, int maximumDimensionPixels) throws Exception {
         if (Looper.myLooper() == Looper.getMainLooper())
             throw new IOException("Binary worker client must run off the UI thread");
         EvidenceRows.check(stop);
@@ -112,6 +197,7 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner, MpvFrameR
         AtomicReference<Exception> failure = new AtomicReference<>();
         CountDownLatch connected = new CountDownLatch(1);
         AtomicBoolean bound = new AtomicBoolean(), finished = new AtomicBoolean();
+        AtomicBoolean dispatched = new AtomicBoolean(), pauseSent = new AtomicBoolean();
         long started = SystemClock.elapsedRealtime();
         ServiceConnection connection =
                 new ServiceConnection() {
@@ -167,14 +253,12 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner, MpvFrameR
                                 requestDetail);
                         Messenger service = remote.get();
                         if (service != null)
-                            try {
-                                Message cancel = Message.obtain(null, BinaryWorkerService.CANCEL);
-                                cancel.getData().putString("token", token);
-                                service.send(cancel);
-                            } catch (RemoteException ignored) {
-                            }
+                            signal(service, BinaryWorkerService.CANCEL, token);
                         main.post(unbind);
                         connected.countDown();
+                    } else if (stopped == null && pause != null && dispatched.get()
+                            && pause.getAsBoolean() && pauseSent.compareAndSet(false, true)) {
+                        signal(remote.get(), BinaryWorkerService.PAUSE_RECOVERY, token);
                     }
                 },
                 0,
@@ -211,7 +295,7 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner, MpvFrameR
             try (ParcelFileDescriptor source =
                             ParcelFileDescriptor.open(input, ParcelFileDescriptor.MODE_READ_ONLY);
                     ParcelFileDescriptor payload =
-                            destination == null || !engine.equals("archive")
+                            destination == null || engine.equals("mpv-frame")
                                     ? null
                                     : ParcelFileDescriptor.open(
                                             destination, ParcelFileDescriptor.MODE_WRITE_ONLY);
@@ -219,7 +303,9 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner, MpvFrameR
                             destination == null || !engine.equals("mpv-frame")
                                     ? null
                                     : ParcelFileDescriptor.open(
-                                            destination, ParcelFileDescriptor.MODE_WRITE_ONLY)) {
+                                            destination, ParcelFileDescriptor.MODE_WRITE_ONLY);
+                    ParcelFileDescriptor referenceFd = reference == null ? null
+                            : ParcelFileDescriptor.open(reference, ParcelFileDescriptor.MODE_READ_ONLY)) {
                 Message request = Message.obtain(null, BinaryWorkerService.RUN);
                 Bundle arguments = request.getData();
                 arguments.putString("token", token);
@@ -232,10 +318,18 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner, MpvFrameR
                     arguments.putParcelable("raster", raster);
                     arguments.putInt("maximumDimensionPixels", maximumDimensionPixels);
                 }
+                arguments.putParcelable("reference", referenceFd);
                 arguments.putLong("offset", offset);
                 arguments.putLong("length", length);
                 arguments.putInt("member", member);
+                if (engine.equals(RecoveryDecodeEngine.TIMED_AVC_WORKER))
+                    arguments.putInt("fpsOverride", fpsOverride);
+                if (pause != null && pause.getAsBoolean()) {
+                    arguments.putBoolean("pauseRequested", true);
+                    pauseSent.set(true);
+                }
                 remote.get().send(request);
+                dispatched.set(true);
                 DebugJournal.record(context, "worker_request_dispatched", requestDetail);
             }
             pipe[1].close();
@@ -310,6 +404,16 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner, MpvFrameR
                         } catch (IOException ignored) {
                         }
             main.post(unbind);
+        }
+    }
+
+    private static void signal(Messenger service, int action, String token) {
+        try {
+            Message message = Message.obtain(null, action);
+            message.getData().putString("token", token);
+            service.send(message);
+        } catch (RemoteException ignored) {
+            // Request failure is handled by the connection and report reader.
         }
     }
 

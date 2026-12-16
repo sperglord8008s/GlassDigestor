@@ -12,7 +12,9 @@ from urllib.request import urlopen
 from zipfile import ZipFile, ZIP_DEFLATED
 
 parser = argparse.ArgumentParser()
-parser.add_argument('--bundle', action='store_true', help='also stage a redistributable MPV component-source bundle')
+modes = parser.add_mutually_exclusive_group()
+modes.add_argument('--bundle', action='store_true', help='also stage a redistributable MPV component-source bundle')
+modes.add_argument('--ffmpeg-only', action='store_true', help='acquire just the pinned FFmpeg source archive')
 args = parser.parse_args()
 root = Path(__file__).resolve().parent.parent
 lock = json.loads((root / 'media-engine/source-lock.json').read_text())
@@ -54,8 +56,11 @@ def acquire(item):
                 path.unlink(missing_ok=True)
     print(item['name'] + ': source archive verified', flush=True)
 
-with ThreadPoolExecutor(max_workers=4) as pool:
-    list(pool.map(acquire, lock['sources']))
+if args.ffmpeg_only:
+    acquire(next(item for item in lock['sources'] if item['name'] == 'ffmpeg'))
+else:
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(acquire, lock['sources']))
 if args.bundle:
     output = root / 'app/build/mpv-sources'
     output.mkdir(parents=True, exist_ok=True)
@@ -65,7 +70,8 @@ if args.bundle:
         with ZipFile(temporary_path, 'w', compression=ZIP_DEFLATED, compresslevel=1) as bundle:
             for item in lock['sources']:
                 bundle.write(cache / item['file'], 'sources/' + item['file'])
-            integration_files = ('source-lock.json', 'runtime-lock.json', 'README.md', 'probe.c', 'frame.c', 'mpv_support.h')
+            integration_files = ('source-lock.json', 'runtime-lock.json', 'README.md', 'probe.c', 'frame.c',
+                                 'mpv_support.h', 'recovery-avio.h', 'recovery-decode.c', 'recovery-remux.c')
             for name in integration_files:
                 bundle.write(root / 'media-engine' / name, 'integration/' + name)
             for source_path in sorted((root / 'media-engine/include').rglob('*')):
@@ -75,7 +81,7 @@ if args.bundle:
                 if source_path.is_file():
                     bundle.write(source_path, 'integration/licenses/' + source_path.name)
             bundle.write(root / 'LICENSE', 'integration/DiE-Android-LICENSE.txt')
-            for name in ('prepare-mpv-source-build.py', 'fetch-mpv-sources.py', 'fetch-mpv.py', 'build-mpv.sh', 'host-mpv.sh', 'mpv-notices.py', 'mpv-references.py'):
+            for name in ('prepare-mpv-source-build.py', 'fetch-mpv-sources.py', 'fetch-mpv.py', 'build-mpv.sh', 'build-recovery-decode.sh', 'host-mpv.sh', 'mpv-notices.py', 'mpv-references.py'):
                 bundle.write(root / 'scripts' / name, 'scripts/' + name)
         # Check the distribution itself, including every complete source payload,
         # before replacing a previously valid component-source artifact.

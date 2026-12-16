@@ -26,4 +26,5 @@ elif [[ "$mode" = android ]]; then
     media-engine/probe.c media-engine/frame.c -L"$output" -lmpv \
     -Wl,-z,defs -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384 \
     -o "$output/libdiempv.so"
+  bash scripts/build-recovery-decode.sh android
 else echo 'Usage: bash scripts/build-mpv.sh [android|host]' >&2; exit 1; fi

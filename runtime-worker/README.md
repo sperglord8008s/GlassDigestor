@@ -1,7 +1,7 @@
 # Android worker runtime laboratory
 
 This module exercises the actual production `BinaryWorkerService`,
-`BinaryWorkerClient`, hash/archive/PhotoRec JNI and descriptor acquisition on Android.
+`BinaryWorkerClient`, hash/archive/PhotoRec/recovery JNI and descriptor acquisition on Android.
 It is a separate **test-only x86_64** application,
 `org.diemobile.runtimecheck`, with no launcher or network permission. The
 production ARM64 application remains `org.diemobile` with its existing signing
@@ -11,7 +11,7 @@ configuration. This module is not an alternative user build.
 an isolated source root. The static verifier compares every staged byte to its
 original. There is no substitute service, fake native engine or test opcode in
 production. Unexercised Binwalk/MPV Java bridge references are retained;
-the laboratory packages the real hash, archive and PhotoRec native libraries. Google
+the laboratory packages the real hash, archive, PhotoRec and recovery native libraries. Google
 resource-parser Java dependencies are compiled because the shared service
 references them. The new seventh case exercises the actual resource worker
 and package-declaration model. An eighth case now checks original PhotoRec PDF
@@ -316,3 +316,17 @@ reconstruction. Full UI, SAF, production ARM64 and handset execution remain
 unverified. The preceding twelve contracts, including PDF/captured-preference/
 privacy assertions, remain intact. Actual API 26/35 execution of this new
 contract is pending fresh clean-source jobs.
+
+## Reference AVC and timed video
+
+The isolated recovery checks cover a contiguous payload and two AVC spans
+separated by unknown bytes. A separate test sends eight generated H.264
+pictures through the production timed AVC worker, then reads the resulting
+MP4 with Android MediaExtractor. It checks track count, sample count and
+presentation intervals. This exercises the x86_64 FFmpeg build and Android
+descriptor transport. Physical ARM64 runtime and SAF remain separate.
+
+The embedded sample in `WorkerRuntimeInstrumentation` was generated with
+`ffmpeg -f lavfi -i color=c=blue:s=64x48:r=8:d=1 -c:v libx264 -g 8 -bf 2 -x264-params b-adapt=0 -bsf:v filter_units=remove_types=6 -f h264 blue.h264`.
+All Annex B prefixes were normalized to four bytes before Base64 encoding.
+The initial SPS and PPS occupy 38 bytes.

@@ -291,7 +291,7 @@ public final class BinaryWorkerTest {
                     ReflectionHelpers.setField(
                             controller.get(), "isolated", !state.equals("ordinary"));
                     String active = state.equals("busy") ? "prior-request" : null;
-                    ReflectionHelpers.setField(controller.get(), "activeToken", active);
+                    setActive(controller.get(), active);
                     List<ParcelFileDescriptor> descriptors = requestDescriptors(data);
                     ParcelFileDescriptor output = data.getParcelable("output");
                     WorkerDescriptorFactsFixture fixture =
@@ -307,7 +307,7 @@ public final class BinaryWorkerTest {
                             Files.readAllBytes(source.toPath()));
                     assertEquals(
                             active,
-                            ReflectionHelpers.<String>getField(controller.get(), "activeToken"));
+                            activeToken(controller.get()));
                     assertClosed(descriptors);
                     assertEquals(0, Files.size(directory.resolve("payload")));
                     assertEquals(0, Files.size(directory.resolve("raster")));
@@ -320,14 +320,14 @@ public final class BinaryWorkerTest {
     }
 
     @Test
-    public void replyAliasesWithPayloadOrRasterDoNotReceiveEvenARejectionEnvelope()
+    public void replyAliasesWithPayloadRasterOrReferenceDoNotReceiveEvenARejectionEnvelope()
             throws Exception {
         Path directory = Files.createTempDirectory("worker-report-payload-alias");
         ServiceController<BinaryWorkerService> controller =
                 Robolectric.buildService(BinaryWorkerService.class).create();
         try {
             ReflectionHelpers.setField(controller.get(), "isolated", false);
-            for (String role : new String[] {"payload", "raster"}) {
+            for (String role : new String[] {"payload", "raster", "reference"}) {
                 File source = directory.resolve("source").toFile();
                 Files.write(source.toPath(), new byte[] {1, 2, 3});
                 File aliased = directory.resolve(role).toFile();
@@ -336,7 +336,7 @@ public final class BinaryWorkerTest {
                 Bundle data = request.getData();
                 List<ParcelFileDescriptor> descriptors = requestDescriptors(data);
                 WorkerDescriptorFactsFixture fixture = WorkerDescriptorFactsFixture.safe(data);
-                long inode = role.equals("payload") ? 102 : 103;
+                long inode = role.equals("payload") ? 102 : role.equals("raster") ? 103 : 104;
                 fixture.put(
                         data.getParcelable("output"),
                         WorkerDescriptorFactsFixture.regular(1, inode, 0, OsConstants.O_WRONLY));
@@ -367,6 +367,8 @@ public final class BinaryWorkerTest {
                         "output",
                         "payload",
                         "raster",
+                        "reference",
+                        "unknown-reference",
                         "unknown-payload",
                         "unknown-raster"
                     }) {
@@ -410,7 +412,7 @@ public final class BinaryWorkerTest {
                 Robolectric.buildService(BinaryWorkerService.class).create();
         try {
             ReflectionHelpers.setField(controller.get(), "isolated", false);
-            ReflectionHelpers.setField(controller.get(), "activeToken", "ongoing-request");
+            setActive(controller.get(), "ongoing-request");
             File source = directory.resolve("source").toFile(),
                     report = directory.resolve("report").toFile();
             Files.write(source.toPath(), new byte[] {5, 4, 3});
@@ -425,7 +427,7 @@ public final class BinaryWorkerTest {
             assertArrayEquals(new byte[] {5, 4, 3}, Files.readAllBytes(source.toPath()));
             assertEquals(
                     "ongoing-request",
-                    ReflectionHelpers.<String>getField(controller.get(), "activeToken"));
+                    activeToken(controller.get()));
             assertClosed(descriptors);
         } finally {
             controller.destroy();
@@ -442,7 +444,7 @@ public final class BinaryWorkerTest {
         try {
             ReflectionHelpers.setField(controller.get(), "isolated", false);
             for (String key :
-                    new String[] {"input", "output", "payload", "raster", "token", "engine"}) {
+                    new String[] {"input", "output", "payload", "raster", "reference", "token", "engine"}) {
                 File source = directory.resolve("source").toFile(),
                         report = directory.resolve("report").toFile();
                 Files.write(source.toPath(), new byte[] {2, 4, 6});
@@ -452,7 +454,7 @@ public final class BinaryWorkerTest {
                 List<ParcelFileDescriptor> descriptors = requestDescriptors(data);
                 WorkerDescriptorFactsFixture fixture = WorkerDescriptorFactsFixture.safe(data);
                 if (!key.equals("token") && !key.equals("engine")) {
-                    // A replaced descriptor is no longer sent. The other three must still close.
+                    // A replaced descriptor is no longer sent. All others must still close.
                     ((ParcelFileDescriptor) data.get(key)).close();
                 }
                 data.putParcelable(key, new Intent("not-a-descriptor-or-string"));
@@ -522,20 +524,20 @@ public final class BinaryWorkerTest {
 
                     @Override
                     public void close() {
-                        slotAtClose.set(ReflectionHelpers.getField(service, "activeToken"));
+                        slotAtClose.set(activeToken(service));
                         dataClosedAtClose.set(dataClosed.get());
                         closes.incrementAndGet();
                     }
                 };
         try {
             ReflectionHelpers.setField(service, "isolated", true);
-            ReflectionHelpers.setField(service, "activeToken", "accepted-job");
+            BinaryWorkerService.ActiveRequest accepted = setActive(service, "accepted-job");
             Future<?> producing =
                     publisher.submit(
                             () -> {
                                 report.write('}');
                                 dataClosed.set(true);
-                                service.finishReport("accepted-job", true, report);
+                                service.finishReport(accepted, report);
                                 return null;
                             });
             assertTrue(writing.await(5, TimeUnit.SECONDS));
@@ -556,14 +558,14 @@ public final class BinaryWorkerTest {
             assertTrue(
                     refusal.getJSONObject("report").getString("error").contains("already serving"));
             assertEquals(
-                    "accepted-job", ReflectionHelpers.<String>getField(service, "activeToken"));
+                    "accepted-job", activeToken(service));
             assertEquals(0, closes.get());
             assertClosed(rejected);
             ShadowProcess.clearKilledProcesses();
             cancel(service, "another-job");
             assertFalse(ShadowProcess.wasKilled(android.os.Process.myPid()));
             assertEquals(
-                    "accepted-job", ReflectionHelpers.<String>getField(service, "activeToken"));
+                    "accepted-job", activeToken(service));
 
             allowWrites.countDown();
             producing.get(5, TimeUnit.SECONDS);
@@ -571,26 +573,25 @@ public final class BinaryWorkerTest {
             assertEquals(
                     "The report must remain open while its release is queued", 0, closes.get());
             assertEquals(
-                    "accepted-job", ReflectionHelpers.<String>getField(service, "activeToken"));
+                    "accepted-job", activeToken(service));
             Shadows.shadowOf(Looper.getMainLooper()).idle();
             assertEquals(1, closes.get());
             assertNull(slotAtClose.get());
             assertTrue(dataClosedAtClose.get());
-            assertNull(ReflectionHelpers.getField(service, "activeToken"));
+            assertNull(activeToken(service));
 
-            ReflectionHelpers.setField(service, "activeToken", "unrelated-job");
+            setActive(service, "unrelated-job");
             AtomicInteger unrelatedCloses = new AtomicInteger();
             publisher
                     .submit(
                             () ->
                                     service.finishReport(
-                                            "accepted-job",
-                                            true,
+                                            accepted,
                                             () -> unrelatedCloses.incrementAndGet()))
                     .get(5, TimeUnit.SECONDS);
             Shadows.shadowOf(Looper.getMainLooper()).idle();
             assertEquals(
-                    "unrelated-job", ReflectionHelpers.<String>getField(service, "activeToken"));
+                    "unrelated-job", activeToken(service));
             assertEquals(1, unrelatedCloses.get());
         } finally {
             allowWrites.countDown();
@@ -647,13 +648,13 @@ public final class BinaryWorkerTest {
             new Messenger(service.onBind(new Intent())).send(first);
             Shadows.shadowOf(Looper.getMainLooper()).idle();
             assertTrue(atFinalGuard.await(15, TimeUnit.SECONDS));
-            assertEquals("first-job", ReflectionHelpers.<String>getField(service, "activeToken"));
+            assertEquals("first-job", activeToken(service));
             allowPublication.countDown();
             worker.submit(() -> {})
                     .get(15, TimeUnit.SECONDS); // All writes/data cleanup have settled.
             assertThrows(IllegalStateException.class, firstInput::getFd);
             assertTrue("EOF must wait for main-owned release", firstOutput.getFd() >= 0);
-            assertEquals("first-job", ReflectionHelpers.<String>getField(service, "activeToken"));
+            assertEquals("first-job", activeToken(service));
             assertTrue(firstReport.length() > 0);
             JSONObject firstEnvelope =
                     new JSONObject(
@@ -662,7 +663,7 @@ public final class BinaryWorkerTest {
                                     StandardCharsets.UTF_8));
             assertEquals("resources", firstEnvelope.getString("engine"));
             Shadows.shadowOf(Looper.getMainLooper()).idle();
-            assertNull(ReflectionHelpers.getField(service, "activeToken"));
+            assertNull(activeToken(service));
             assertThrows(IllegalStateException.class, firstOutput::getFd);
 
             // Hold the executor so admission is observable without running another parser.
@@ -677,7 +678,7 @@ public final class BinaryWorkerTest {
             Message next = resourceRequest(directory, source, nextReport, "next-job");
             nextDescriptors.addAll(requestDescriptors(next.getData()));
             dispatch(controller, next, WorkerDescriptorFactsFixture.safe(next.getData()));
-            assertEquals("next-job", ReflectionHelpers.<String>getField(service, "activeToken"));
+            assertEquals("next-job", activeToken(service));
             assertEquals("One immediate request is admitted without retry", 0, nextReport.length());
             for (ParcelFileDescriptor descriptor : nextDescriptors)
                 assertTrue(descriptor.getFd() >= 0);
@@ -688,7 +689,7 @@ public final class BinaryWorkerTest {
             assertTrue(
                     "Cancellation still targets the pending accepted owner",
                     ShadowProcess.wasKilled(android.os.Process.myPid()));
-            assertEquals("next-job", ReflectionHelpers.<String>getField(service, "activeToken"));
+            assertEquals("next-job", activeToken(service));
         } finally {
             allowPublication.countDown();
             // The next accepted task is deliberately never executed; release its test-owned FDs.
@@ -709,11 +710,23 @@ public final class BinaryWorkerTest {
         Message request = guardedRequest(directory, source, report);
         request.getData().putString("engine", "resources");
         request.getData().putString("token", token);
-        for (String unused : new String[] {"payload", "raster"}) {
+        for (String unused : new String[] {"payload", "raster", "reference"}) {
             ((ParcelFileDescriptor) request.getData().getParcelable(unused)).close();
             request.getData().remove(unused);
         }
         return request;
+    }
+
+    private static BinaryWorkerService.ActiveRequest setActive(BinaryWorkerService service, String token) {
+        BinaryWorkerService.ActiveRequest request = token == null ? null
+                : new BinaryWorkerService.ActiveRequest(token, "hashes", false);
+        ReflectionHelpers.setField(service, "activeRequest", request);
+        return request;
+    }
+
+    private static String activeToken(BinaryWorkerService service) {
+        BinaryWorkerService.ActiveRequest request = ReflectionHelpers.getField(service, "activeRequest");
+        return request == null ? null : request.token;
     }
 
     private static void cancel(BinaryWorkerService service, String token) throws Exception {
@@ -737,7 +750,7 @@ public final class BinaryWorkerTest {
                 ParcelFileDescriptor.open(
                         report,
                         ParcelFileDescriptor.MODE_CREATE | ParcelFileDescriptor.MODE_WRITE_ONLY));
-        for (String key : new String[] {"payload", "raster"}) {
+        for (String key : new String[] {"payload", "raster", "reference"}) {
             File file = directory.resolve(key).toFile();
             data.putParcelable(
                     key,
@@ -751,7 +764,7 @@ public final class BinaryWorkerTest {
 
     private static List<ParcelFileDescriptor> requestDescriptors(Bundle request) {
         List<ParcelFileDescriptor> descriptors = new ArrayList<>();
-        for (String key : new String[] {"input", "output", "payload", "raster"}) {
+        for (String key : new String[] {"input", "output", "payload", "raster", "reference"}) {
             ParcelFileDescriptor descriptor = request.getParcelable(key);
             if (descriptor != null) descriptors.add(descriptor);
         }

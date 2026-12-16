@@ -85,6 +85,10 @@ public final class WorkerRuntimeInstrumentation extends Instrumentation {
             photoRecMpeg();
             pdfPages();
             mediaPreview();
+            recoveryStructure();
+            recoveryCheckpoint();
+            recoveryAvcPayload();
+            recoveryTimedAvc();
             cancelBlockedReporter(abc);
             record("normal-client-recovers-after-worker-death", hash(abc));
             textActions();
@@ -1053,6 +1057,232 @@ public final class WorkerRuntimeInstrumentation extends Instrumentation {
     private void record(String name, JSONObject evidence) throws Exception {
         checks.put(
                 new JSONObject().put("name", name).put("passed", true).put("evidence", evidence));
+    }
+
+    private void recoveryStructure() throws Exception {
+        File input = new File(directory, "recovery-short-mdat.bin");
+        byte[] fixture = java.nio.ByteBuffer.allocate(20)
+                .putInt(8).putInt(0x66747970)
+                .putInt(40).putInt(0x6d646174).putInt(0x12345678).array();
+        write(input, fixture);
+        JSONObject result;
+        try (BinaryWorkerClient client = new BinaryWorkerClient(target, "recovery")) {
+            result = new JSONObject(client.scanRecovery(input, 8, () -> false));
+        }
+        worker(result, "recovery");
+        require(result.getBoolean("ok") && result.getLong("fileSize") == fixture.length
+                        && result.getBoolean("mediaWithoutObservedMovieBox")
+                        && result.getString("stop").equals("TRUNCATED_BOX")
+                        && result.getJSONArray("boxes").getJSONObject(1).getLong("availableSize") == 12,
+                "Unexpected truncated recovery range");
+        try (InputStream original = new FileInputStream(input)) {
+            for (byte value : fixture)
+                require(original.read() == (value & 255), "Recovery worker changed input bytes");
+            require(original.read() == -1, "Recovery worker changed input length");
+        }
+        record("isolated-recovery-truncated-media-range", result);
+    }
+
+    private void recoveryCheckpoint() throws Exception {
+        File journal = new File(directory, "recovery-checkpoint.json");
+        android.net.Uri source = android.net.Uri.parse("content://org.diemobile.fixture/item");
+        byte[] frame = {(byte) 0xff, (byte) 0xf1, 0x50, 0x40, 1, 0x1f, (byte) 0xfc, 0x7f};
+        byte[] fixture = java.nio.ByteBuffer.allocate(42).put(frame).put(frame).put(frame)
+                .put(new byte[]{0, 0, 1, 0x67, 0x42, 0, 0x1f, (byte) 0x80,
+                        0, 0, 1, 0x68, (byte) 0x80, 0, 0, 1, 0x65, (byte) 0x80}).array();
+        File input = new File(directory, "recovery-paused-streams.bin");
+        write(input, fixture);
+        FileRange audio = new FileRange(fixture.length, 0, 3L * frame.length);
+        FileRange video = new FileRange(fixture.length, audio.length, fixture.length - audio.length);
+        JSONObject streams = new JSONObject()
+                .put("adtsScans", new JSONArray().put(recoveryStream(input, audio, true, true)))
+                .put("avcScans", new JSONArray().put(recoveryStream(input, video, false, true)));
+        JSONObject captured = new JSONObject().put("schema", "org.diemobile.glass-recover")
+                .put("schemaVersion", 1).put("damaged", new JSONArray().put(streams))
+                .put("references", new JSONArray()).put("capture", "original");
+        try {
+            RecoveryCheckpoint.write(journal, captured, java.util.Collections.singletonList(source),
+                    java.util.Collections.emptyList(), () -> false);
+            captured.put("capture", "cancelled-replacement");
+            try {
+                RecoveryCheckpoint.write(journal, captured, java.util.Collections.singletonList(source),
+                        java.util.Collections.emptyList(), () -> true);
+                throw new AssertionError("Cancelled recovery checkpoint replaced the saved analysis");
+            } catch (InterruptedIOException expected) {
+                // Read the original after a refused replacement.
+            }
+            RecoveryCheckpoint state = RecoveryCheckpoint.read(journal, 1, 0);
+            require(source.equals(state.sources.get(0))
+                            && state.report.getString("capture").equals("original"),
+                    "Recovered checkpoint differs from the previous completed analysis");
+            JSONObject restored = state.report.getJSONArray("damaged").getJSONObject(0);
+            JSONObject audioPause = restored.getJSONArray("adtsScans").getJSONObject(0);
+            JSONObject videoPause = restored.getJSONArray("avcScans").getJSONObject(0);
+            FileRange resumeAudio = RecoveryCheckpoint.continuation(fixture.length, audioPause);
+            FileRange resumeVideo = RecoveryCheckpoint.continuation(fixture.length, videoPause);
+            require(resumeAudio != null && resumeAudio.offset == audio.offset && resumeAudio.length == audio.length
+                            && resumeVideo != null && resumeVideo.offset == video.offset && resumeVideo.length == video.length,
+                    "Saved recovery scan did not retain its continuation range");
+            JSONObject audioResult = recoveryStream(input, resumeAudio, true, false);
+            JSONObject videoResult = recoveryStream(input, resumeVideo, false, false);
+            require(audioResult.getJSONArray("runs").getJSONObject(0).getLong("frames") == 3
+                            && videoResult.getJSONArray("runs").getJSONObject(0).getLong("idrUnits") == 1,
+                    "Continued recovery scans lost part of the original payload");
+            require(RecoveryCheckpoint.continuation(fixture.length, audioResult) == null
+                            && RecoveryCheckpoint.continuation(fixture.length, videoResult) == null
+                            && java.util.Arrays.equals(fixture, java.nio.file.Files.readAllBytes(input.toPath())),
+                    "Completed scans left a continuation or changed the input");
+            record("recovery-checkpoint-atomic-replacement", new JSONObject()
+                    .put("rolledBackCancelledWrite", true).put("sourceCount", state.sources.size())
+                    .put("pausedAdtsAndAvcResumed", true));
+        } finally {
+            RecoveryCheckpoint.delete(journal);
+        }
+    }
+
+    private JSONObject recoveryStream(File input, FileRange range, boolean adts, boolean pause)
+            throws Exception {
+        String engine = adts ? "recovery-adts" : "recovery-avc";
+        try (BinaryWorkerClient client = new BinaryWorkerClient(target, engine)) {
+            JSONObject report = new JSONObject(adts
+                    ? client.scanAdts(input, range.offset, range.length, 3, () -> false, () -> pause)
+                    : client.scanAvc(input, range.offset, range.length, () -> false, () -> pause));
+            worker(report, engine);
+            require(report.getBoolean("ok")
+                            && report.getString("stop").equals(pause ? "INTERRUPTED" : "RANGE_END"),
+                    "Unexpected stop in " + engine);
+            return report;
+        }
+    }
+
+    private void recoveryAvcPayload() throws Exception {
+        byte[] sps = {0x67, 0x42, 0, 0x1f, (byte) 0x80};
+        byte[] pps = {0x68, (byte) 0xc0};
+        byte[] idr = {0x65, (byte) 0xb8};
+        byte[] config = java.nio.ByteBuffer.allocate(18)
+                .put(new byte[]{1, 0x42, 0, 0x1f, (byte) 0xff, (byte) 0xe1})
+                .putShort((short) sps.length).put(sps).put((byte) 1)
+                .putShort((short) pps.length).put(pps).array();
+        byte[] entry = recoveryBox("avc1", new byte[78], recoveryBox("avcC", config));
+        byte[] stsd = recoveryBox("stsd", new byte[]{0, 0, 0, 0, 0, 0, 0, 1}, entry);
+        byte[] reference = recoveryBox("moov", recoveryBox("trak", recoveryBox("mdia",
+                recoveryBox("minf", recoveryBox("stbl", stsd)))));
+        byte[] source = java.nio.ByteBuffer.allocate(9).put(new byte[]{1, 2, 3}).putInt(idr.length).put(idr).array();
+        File input = new File(directory, "recovery-avcc.bin"), ref = new File(directory, "recovery-avcc-ref.mp4");
+        File output = File.createTempFile("recovery-avcc-derived-", ".h264", directory);
+        write(input, source);
+        write(ref, reference);
+        try {
+            String engine = RecoveryProbe.AVC_PAYLOAD_WORKER;
+            JSONObject report;
+            try (BinaryWorkerClient client = new BinaryWorkerClient(target, engine)) {
+                report = new JSONObject(client.recoverAvcPayload(input, new FileRange(source.length, 3, 6),
+                        ref, output, false, () -> false));
+            }
+            worker(report, engine);
+            byte[] expected = java.nio.ByteBuffer.allocate(21)
+                    .putInt(1).put(sps).putInt(1).put(pps).putInt(1).put(idr).array();
+            require(report.getBoolean("ok") && report.getInt("idrUnits") == 1
+                            && report.getLong("outputBytes") == expected.length,
+                    "AVC payload recovery failed: " + report);
+            require(Arrays.equals(expected, java.nio.file.Files.readAllBytes(output.toPath()))
+                            && Arrays.equals(source, java.nio.file.Files.readAllBytes(input.toPath()))
+                            && Arrays.equals(reference, java.nio.file.Files.readAllBytes(ref.toPath())),
+                    "AVC worker changed a source or returned unexpected Annex B bytes");
+            record("isolated-reference-avc-payload-recovery", report);
+
+            byte[] chunks = java.nio.ByteBuffer.allocate(23).put(source).putLong(-1L)
+                    .putInt(idr.length).put(idr).array();
+            write(input, chunks);
+            JSONObject observed;
+            try (BinaryWorkerClient scanner = new BinaryWorkerClient(target, "recovery")) {
+                observed = new JSONObject(scanner.scanRecovery(ref, 32, () -> false)).getJSONObject("avcConfig");
+            }
+            int configStart = observed.getInt("offset");
+            byte[] selected = Arrays.copyOfRange(reference, configStart, configStart + observed.getInt("length"));
+            require(Arrays.equals(config, selected), "Wrong reference configuration range");
+            File compact = new File(directory, "reference-avcc.bin");
+            write(compact, selected);
+            File searched = File.createTempFile("recovery-avcc-search-", ".h264", directory);
+            try (BinaryWorkerClient client = new BinaryWorkerClient(target, engine)) {
+                JSONObject found = new JSONObject(client.recoverAvcPayload(input,
+                        new FileRange(chunks.length, 0, chunks.length), compact, searched, true, true, () -> false));
+                worker(found, engine);
+                byte[] joined = java.nio.ByteBuffer.allocate(27).put(expected).putInt(1).put(idr).array();
+                require(found.getBoolean("ok") && found.getInt("skippedBytes") == 11
+                                && observed.getString("sha256").equals(found.getString("referenceConfigSha256"))
+                                && Arrays.equals(selected, read(compact))
+                                && found.getJSONArray("spans").length() == 2
+                                && found.getJSONArray("spans").getJSONObject(1).getInt("offset") == 17
+                                && Arrays.equals(joined, java.nio.file.Files.readAllBytes(searched.toPath()))
+                                && Arrays.equals(chunks, java.nio.file.Files.readAllBytes(input.toPath()))
+                                && Arrays.equals(reference, java.nio.file.Files.readAllBytes(ref.toPath())),
+                        "Interleaved AVC span recovery failed: " + found);
+                record("isolated-avc-slice-search", found);
+            } finally {
+                searched.delete();
+                compact.delete();
+            }
+        } finally {
+            output.delete();
+        }
+    }
+
+    private void recoveryTimedAvc() throws Exception {
+        // Eight generated blue 64x48 pictures. See runtime-worker/README.md for the x264 recipe.
+        byte[] raw = android.util.Base64.decode(
+                "AAAAAWdkAAqs2UR7ARAAAAMAEAAAAwEA8SJZYAAAAAFo6+PLIsAAAAABZYiEABH//ufj/AptfMRxOnYY"
+                + "+vfW13Ki6Nce2KM2pLx924T5AAAAAUGaI2xBD/6qcrAAAAABQZ5BeId/CvkAAAABAZ5iakO/CvgAAAAB"
+                + "QZpmSahBaJlMCH///qnToQAAAAFBnoRFESw7/wr5AAAAAQGepWpDvwr5AAAAAUGap0moQWyZTAh3//6p06E=",
+                android.util.Base64.DEFAULT);
+        File input = new File(directory, "timed-avc.h264");
+        File output = File.createTempFile("timed-avc-", ".mp4", directory);
+        write(input, raw);
+        String engine = RecoveryDecodeEngine.TIMED_AVC_WORKER;
+        try (BinaryWorkerClient client = new BinaryWorkerClient(target, engine)) {
+            JSONObject report = new JSONObject(client.timedAvc(input, output, 38, 0, () -> false));
+            worker(report, engine);
+            require(report.getBoolean("ok") && report.getInt("frames") == 8, "AVC decode failed: " + report);
+            JSONObject timed = report.getJSONObject("timedMp4");
+            require(timed.getBoolean("ok") && timed.getLong("outputBytes") == output.length()
+                            && timed.getInt("fpsNumerator") == 8 && timed.getInt("fpsDenominator") == 1
+                            && timed.getInt("reorderedPackets") > 0 && Arrays.equals(raw, read(input)),
+                    "Timed MP4 creation failed: " + report);
+            android.media.MediaExtractor extractor = new android.media.MediaExtractor();
+            try (FileInputStream media = new FileInputStream(output)) {
+                extractor.setDataSource(media.getFD());
+                require(extractor.getTrackCount() == 1
+                                && "video/avc".equals(extractor.getTrackFormat(0).getString("mime")),
+                        "Android did not recognize the timed AVC track");
+                extractor.selectTrack(0);
+                long[] times = new long[8];
+                for (int i = 0; i < times.length; i++) {
+                    times[i] = extractor.getSampleTime();
+                    require(extractor.getSampleTrackIndex() == 0, "Missing AVC sample");
+                    extractor.advance();
+                }
+                require(extractor.getSampleTrackIndex() == -1, "Unexpected AVC sample");
+                Arrays.sort(times);
+                for (int i = 0; i < times.length; i++)
+                    require(times[i] - times[0] == 125000L * i, "Unexpected AVC times " + Arrays.toString(times));
+                report.put("androidFirstPresentationUs", times[0]).put("androidSamples", times.length);
+            } finally {
+                extractor.release();
+            }
+            record("isolated-avc-estimated-mp4", report);
+        } finally {
+            output.delete();
+            input.delete();
+        }
+    }
+
+    private static byte[] recoveryBox(String type, byte[]... segments) {
+        int size = 8;
+        for (byte[] segment : segments) size += segment.length;
+        java.nio.ByteBuffer box = java.nio.ByteBuffer.allocate(size).putInt(size)
+                .put(type.getBytes(StandardCharsets.US_ASCII));
+        for (byte[] segment : segments) box.put(segment);
+        return box.array();
     }
 
     private void worker(JSONObject report, String engine) throws Exception {

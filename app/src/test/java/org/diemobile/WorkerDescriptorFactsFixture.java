@@ -24,7 +24,7 @@ final class WorkerDescriptorFactsFixture implements BinaryWorkerService.Descript
     static WorkerDescriptorFactsFixture safe(Bundle request) {
         WorkerDescriptorFactsFixture fixture = new WorkerDescriptorFactsFixture();
         long inode = 100;
-        for (String name : new String[] {"input", "output", "payload", "raster"}) {
+        for (String name : new String[] {"input", "output", "payload", "raster", "reference"}) {
             ParcelFileDescriptor descriptor = request.getParcelable(name);
             if (descriptor != null && !fixture.entries.containsKey(descriptor)) {
                 fixture.put(
@@ -33,7 +33,7 @@ final class WorkerDescriptorFactsFixture implements BinaryWorkerService.Descript
                                 1,
                                 inode++,
                                 Math.max(0, descriptor.getStatSize()),
-                                name.equals("input")
+                                name.equals("input") || name.equals("reference")
                                         ? OsConstants.O_RDONLY
                                         : OsConstants.O_WRONLY));
             }
