@@ -19,6 +19,24 @@ typedef struct {
     int64_t start, size, position, read_bytes, read_limit, deadline;
 } Input;
 
+// Decode-order packet sizes and the display ordinal returned by the AVC decoder.
+// The source for this path is the exact, private Annex B derivative.
+typedef struct {
+    int bytes, display;
+    bool key;
+} AvcPacket;
+
+typedef struct {
+    AvcPacket *packets;
+    AVRational rate, aspect;
+    int prefix, fps_override, delay, reordered;
+    int64_t output_bytes;
+    int error;
+    const char *stage;
+} AvcTimeline;
+
+int write_timed_avc(Input *input, int fd, AvcTimeline *timeline, int width, int height, int count);
+
 static int64_t now_ms(void) {
     struct timespec now;
     if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return -1;

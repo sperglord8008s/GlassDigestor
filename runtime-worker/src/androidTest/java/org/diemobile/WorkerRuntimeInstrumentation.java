@@ -85,6 +85,7 @@ public final class WorkerRuntimeInstrumentation extends Instrumentation {
             recoveryStructure();
             recoveryCheckpoint();
             recoveryAvcPayload();
+            recoveryTimedAvc();
             cancelBlockedReporter(abc);
             record("normal-client-recovers-after-worker-death", hash(abc));
             textActions();
@@ -982,7 +983,7 @@ public final class WorkerRuntimeInstrumentation extends Instrumentation {
             JSONObject report;
             try (BinaryWorkerClient client = new BinaryWorkerClient(target, engine)) {
                 report = new JSONObject(client.recoverAvcPayload(input, new FileRange(source.length, 3, 6),
-                        ref, output, () -> false));
+                        ref, output, false, () -> false));
             }
             worker(report, engine);
             byte[] expected = java.nio.ByteBuffer.allocate(21)
@@ -995,8 +996,77 @@ public final class WorkerRuntimeInstrumentation extends Instrumentation {
                             && Arrays.equals(reference, java.nio.file.Files.readAllBytes(ref.toPath())),
                     "AVC worker changed a source or returned unexpected Annex B bytes");
             record("isolated-reference-avc-payload-recovery", report);
+
+            byte[] chunks = java.nio.ByteBuffer.allocate(23).put(source).putLong(-1L)
+                    .putInt(idr.length).put(idr).array();
+            write(input, chunks);
+            File searched = File.createTempFile("recovery-avcc-search-", ".h264", directory);
+            try (BinaryWorkerClient client = new BinaryWorkerClient(target, engine)) {
+                JSONObject found = new JSONObject(client.recoverAvcPayload(input,
+                        new FileRange(chunks.length, 0, chunks.length), ref, searched, true, () -> false));
+                worker(found, engine);
+                byte[] joined = java.nio.ByteBuffer.allocate(27).put(expected).putInt(1).put(idr).array();
+                require(found.getBoolean("ok") && found.getInt("skippedBytes") == 11
+                                && found.getJSONArray("spans").length() == 2
+                                && found.getJSONArray("spans").getJSONObject(1).getInt("offset") == 17
+                                && Arrays.equals(joined, java.nio.file.Files.readAllBytes(searched.toPath()))
+                                && Arrays.equals(chunks, java.nio.file.Files.readAllBytes(input.toPath()))
+                                && Arrays.equals(reference, java.nio.file.Files.readAllBytes(ref.toPath())),
+                        "Interleaved AVC span recovery failed: " + found);
+                record("isolated-avc-slice-search", found);
+            } finally {
+                searched.delete();
+            }
         } finally {
             output.delete();
+        }
+    }
+
+    private void recoveryTimedAvc() throws Exception {
+        // Eight generated blue 64x48 pictures. See runtime-worker/README.md for the x264 recipe.
+        byte[] raw = android.util.Base64.decode(
+                "AAAAAWdkAAqs2UR7ARAAAAMAEAAAAwEA8SJZYAAAAAFo6+PLIsAAAAABZYiEABH//ufj/AptfMRxOnYY"
+                + "+vfW13Ki6Nce2KM2pLx924T5AAAAAUGaI2xBD/6qcrAAAAABQZ5BeId/CvkAAAABAZ5iakO/CvgAAAAB"
+                + "QZpmSahBaJlMCH///qnToQAAAAFBnoRFESw7/wr5AAAAAQGepWpDvwr5AAAAAUGap0moQWyZTAh3//6p06E=",
+                android.util.Base64.DEFAULT);
+        File input = new File(directory, "timed-avc.h264");
+        File output = File.createTempFile("timed-avc-", ".mp4", directory);
+        write(input, raw);
+        String engine = RecoveryDecodeEngine.TIMED_AVC_WORKER;
+        try (BinaryWorkerClient client = new BinaryWorkerClient(target, engine)) {
+            JSONObject report = new JSONObject(client.timedAvc(input, output, 38, 0, () -> false));
+            worker(report, engine);
+            require(report.getBoolean("ok") && report.getInt("frames") == 8, "AVC decode failed: " + report);
+            JSONObject timed = report.getJSONObject("timedMp4");
+            require(timed.getBoolean("ok") && timed.getLong("outputBytes") == output.length()
+                            && timed.getInt("fpsNumerator") == 8 && timed.getInt("fpsDenominator") == 1
+                            && timed.getInt("reorderedPackets") > 0 && Arrays.equals(raw, read(input)),
+                    "Timed MP4 creation failed: " + report);
+            android.media.MediaExtractor extractor = new android.media.MediaExtractor();
+            try (FileInputStream media = new FileInputStream(output)) {
+                extractor.setDataSource(media.getFD());
+                require(extractor.getTrackCount() == 1
+                                && "video/avc".equals(extractor.getTrackFormat(0).getString("mime")),
+                        "Android did not recognize the timed AVC track");
+                extractor.selectTrack(0);
+                long[] times = new long[8];
+                for (int i = 0; i < times.length; i++) {
+                    times[i] = extractor.getSampleTime();
+                    require(extractor.getSampleTrackIndex() == 0, "Missing AVC sample");
+                    extractor.advance();
+                }
+                require(extractor.getSampleTrackIndex() == -1, "Unexpected AVC sample");
+                Arrays.sort(times);
+                for (int i = 0; i < times.length; i++)
+                    require(times[i] - times[0] == 125000L * i, "Unexpected AVC times " + Arrays.toString(times));
+                report.put("androidFirstPresentationUs", times[0]).put("androidSamples", times.length);
+            } finally {
+                extractor.release();
+            }
+            record("isolated-avc-estimated-mp4", report);
+        } finally {
+            output.delete();
+            input.delete();
         }
     }
 

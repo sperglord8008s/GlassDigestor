@@ -37,6 +37,7 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner {
                 && !engine.equals("recovery-avc")
                 && !engine.equals(RecoveryProbe.CARVE_WORKER)
                 && !engine.equals(RecoveryProbe.AVC_PAYLOAD_WORKER)
+                && !engine.equals(RecoveryDecodeEngine.TIMED_AVC_WORKER)
                 && !engine.equals(RecoveryDecodeEngine.REMUX_WORKER)
                 && !engine.equals(RecoveryDecodeEngine.WORKER))
             throw new IllegalArgumentException("Unknown binary worker engine");
@@ -92,14 +93,23 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner {
         return request(input, output, range.offset, range.length, -1, stop);
     }
 
-    String recoverAvcPayload(File input, FileRange range, File reference, File output, BooleanSupplier stop)
-            throws Exception {
+    String recoverAvcPayload(File input, FileRange range, File reference, File output, boolean search,
+            BooleanSupplier stop) throws Exception {
         if (!engine.equals(RecoveryProbe.AVC_PAYLOAD_WORKER) || !output.isFile() || output.length() != 0
                 || input.getCanonicalFile().equals(output.getCanonicalFile())
                 || reference.getCanonicalFile().equals(output.getCanonicalFile()))
             throw new IOException("AVC payload recovery requires a separate empty private output");
         range.requireCurrentLength(input.length());
-        return request(input, output, reference, range.offset, range.length, -1, stop, null);
+        return request(input, output, reference, range.offset, range.length, search ? 1 : 0, stop, null, 0);
+    }
+
+    String timedAvc(File input, File output, int prefixBytes, int fps, BooleanSupplier stop) throws Exception {
+        if (!engine.equals(RecoveryDecodeEngine.TIMED_AVC_WORKER) || !output.isFile() || output.length() != 0
+                || input.getCanonicalFile().equals(output.getCanonicalFile()))
+            throw new IOException("Timed AVC recovery requires a separate empty private output");
+        if (prefixBytes <= 0 || prefixBytes >= input.length() || fps < 0 || fps > RecoveryDecodeEngine.MAX_FPS)
+            throw new IOException("Invalid AVC configuration length or frame rate");
+        return request(input, output, null, 0, input.length(), prefixBytes, stop, null, fps);
     }
 
     @Override
@@ -140,11 +150,11 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner {
 
     private String request(File input, File destination, long offset, long length, int member,
             BooleanSupplier stop, BooleanSupplier pause) throws Exception {
-        return request(input, destination, null, offset, length, member, stop, pause);
+        return request(input, destination, null, offset, length, member, stop, pause, 0);
     }
 
     private String request(File input, File destination, File reference, long offset, long length, int member,
-            BooleanSupplier stop, BooleanSupplier pause) throws Exception {
+            BooleanSupplier stop, BooleanSupplier pause, int fpsOverride) throws Exception {
         if (Looper.myLooper() == Looper.getMainLooper())
             throw new IOException("Binary worker client must run off the UI thread");
         EvidenceRows.check(stop);
@@ -273,6 +283,8 @@ final class BinaryWorkerClient implements BinaryRunner, ArchiveRunner {
                 arguments.putLong("offset", offset);
                 arguments.putLong("length", length);
                 arguments.putInt("member", member);
+                if (engine.equals(RecoveryDecodeEngine.TIMED_AVC_WORKER))
+                    arguments.putInt("fpsOverride", fpsOverride);
                 if (pause != null && pause.getAsBoolean()) {
                     arguments.putBoolean("pauseRequested", true);
                     pauseSent.set(true);

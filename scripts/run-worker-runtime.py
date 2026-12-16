@@ -27,6 +27,8 @@ CHECKS = {
     "isolated-recovery-truncated-media-range",
     "recovery-checkpoint-atomic-replacement",
     "isolated-reference-avc-payload-recovery",
+    "isolated-avc-slice-search",
+    "isolated-avc-estimated-mp4",
 }
 MAX_REPORT_BYTES = 64 * 1024 * 1024
 REPORT_READ_ATTEMPTS = 3

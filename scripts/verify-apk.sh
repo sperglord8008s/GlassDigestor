@@ -86,6 +86,10 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
         data=archive.read(name);header=data[:20]
         assert header[:6]==b'\x7fELF\x02\x01' and int.from_bytes(header[18:20],'little')==183, 'Expected little-endian AArch64 ELF64: '+name
         path=Path(sys.argv[3])/Path(name).name;path.write_bytes(data)
+        if name.endswith('/libdierecovery.so'):
+            dynamic=subprocess.check_output([sys.argv[2],'-dW',str(path)],text=True)
+            assert 'libav' not in dynamic, 'Recovery must use its own pinned FFmpeg build'
+            assert b'MP4 (MPEG-4 Part 14)' in data and b'Java_org_diemobile_RecoveryDecodeEngine_timedAvcFd' in data, 'Recovery MP4 writer or JNI entry missing'
         segments=subprocess.check_output([sys.argv[2],'-lW',str(path)],text=True);loads=[]
         for line in segments.splitlines():
             fields=line.split()

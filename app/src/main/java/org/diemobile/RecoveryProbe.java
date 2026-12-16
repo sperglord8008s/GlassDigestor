@@ -8,6 +8,7 @@ import org.diemobile.recovery.AdtsScan;
 import org.diemobile.recovery.AnnexBScan;
 import org.diemobile.recovery.AvcReference;
 import org.diemobile.recovery.AvcSampleRecovery;
+import org.diemobile.recovery.AvcSliceCarve;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -95,17 +96,42 @@ final class RecoveryProbe {
     }
 
     static String avcPayload(FileChannel input, FileChannel reference, OutputStream output,
-            long offset, long length, BooleanSupplier cancelled) throws Exception {
+            long offset, long length, boolean search, BooleanSupplier cancelled) throws Exception {
         AvcReference config = AvcReference.read(reference, cancelled);
         byte[] record = config.configurationRecord();
         String configHash = Inspector.toHex(MessageDigest.getInstance("SHA-256").digest(record));
+        JSONObject report = new JSONObject().put("offset", offset).put("length", length)
+                .put("nalLengthBytes", config.lengthBytes)
+                .put("referenceConfigOffset", config.offset).put("referenceConfigBytes", record.length)
+                .put("referenceConfigSha256", configHash);
+        if (search) {
+            AvcSliceCarve.Report result = AvcSliceCarve.carve(input, offset, length, config, output, cancelled);
+            JSONArray spans = new JSONArray();
+            long copied = 0;
+            for (AvcSliceCarve.Span span : result.spans) {
+                spans.put(new JSONObject().put("offset", span.offset).put("length", span.length)
+                        .put("outputOffset", span.outputOffset).put("units", span.units));
+                copied += span.length;
+            }
+            return report.put("ok", result.idrUnits > 0).put("strategy", "reference-avcc-slice-search")
+                    .put("spans", spans).put("matchedSourceBytes", copied)
+                    .put("skippedBytes", result.stopOffset - offset - copied)
+                    .put("unsearchedBytes", offset + length - result.stopOffset)
+                    .put("stopOffset", result.stopOffset).put("stop", result.stop.name())
+                    .put("referencePrefixBytes", result.referenceBytes)
+                    .put("units", result.units).put("idrUnits", result.idrUnits)
+                    .put("probes", result.probes).put("probeBytes", result.probeBytes)
+                    .put("limits", new JSONObject().put("spans", AvcSliceCarve.MAX_SPANS)
+                            .put("probes", AvcSliceCarve.MAX_PROBES).put("probeBytes", AvcSliceCarve.MAX_PROBE_BYTES)
+                            .put("units", AvcSampleRecovery.MAX_UNITS).put("unitBytes", AvcSampleRecovery.MAX_NAL_BYTES)
+                            .put("rangeBytes", AvcSampleRecovery.MAX_BYTES))
+                    .put("outputBytes", result.outputBytes).toString();
+        }
         AvcSampleRecovery.Report result = AvcSampleRecovery.recover(input, offset, length, config, output, cancelled);
         boolean recovered = result.idrUnits > 0;
-        return new JSONObject().put("ok", recovered).put("strategy", "reference-avcc-to-annex-b")
-                .put("offset", offset).put("length", length).put("stopOffset", result.stopOffset)
-                .put("stop", result.stop.name()).put("nalLengthBytes", config.lengthBytes)
-                .put("referenceConfigOffset", config.offset).put("referenceConfigBytes", record.length)
-                .put("referenceConfigSha256", configHash).put("referencePrefixBytes", result.referenceBytes)
+        return report.put("ok", recovered).put("strategy", "reference-avcc-to-annex-b")
+                .put("stopOffset", result.stopOffset).put("stop", result.stop.name())
+                .put("referencePrefixBytes", result.referenceBytes)
                 .put("units", result.units).put("idrUnits", result.idrUnits)
                 .put("outputBytes", recovered ? result.outputBytes : 0).toString();
     }

@@ -166,6 +166,29 @@ static int copy_packets(Input *input, AVFormatContext *from, AVFormatContext *to
     return report->video_packets > 0 ? 0 : AVERROR_INVALIDDATA;
 }
 
+static int begin_mp4(AVFormatContext *to, Output *output, AVIOContext **io) {
+    *io = make_io(output, true, NULL, write_output, seek_output);
+    if (!*io) return AVERROR(ENOMEM);
+    to->pb = *io;
+    to->flags |= AVFMT_FLAG_CUSTOM_IO;
+    to->flags &= ~AVFMT_FLAG_AUTO_BSF;
+    to->io_open = reject_external_io;
+    to->avoid_negative_ts = AVFMT_AVOID_NEG_TS_DISABLED;
+    to->max_interleave_delta = 1000000;
+    return avformat_write_header(to, NULL);
+}
+
+static int finish_mp4(AVFormatContext *to, Output *output) {
+    int result = av_write_trailer(to);
+    if (result < 0) return result;
+    avio_flush(to->pb);
+    if (to->pb->error < 0) return to->pb->error;
+    struct stat info;
+    if (output->size <= 0 || fstat(output->fd, &info) != 0 || info.st_size != output->size)
+        return AVERROR(EIO);
+    return 0;
+}
+
 static int remux(Input *input, Output *output, RemuxReport *report) {
     report->stage = "input";
     struct stat info;
@@ -196,29 +219,13 @@ static int remux(Input *input, Output *output, RemuxReport *report) {
     if (result < 0) goto done;
     result = add_tracks(from, to);
     if (result < 0) goto done;
-    write_io = make_io(output, true, NULL, write_output, seek_output);
-    if (!write_io) {
-        result = AVERROR(ENOMEM);
-        goto done;
-    }
-    to->pb = write_io;
-    to->flags |= AVFMT_FLAG_CUSTOM_IO;
-    to->flags &= ~AVFMT_FLAG_AUTO_BSF;
-    to->io_open = reject_external_io;
-    to->avoid_negative_ts = AVFMT_AVOID_NEG_TS_DISABLED;
-    to->max_interleave_delta = 1000000;
     report->stage = "mux-header";
-    result = avformat_write_header(to, NULL);
+    result = begin_mp4(to, output, &write_io);
     if (result < 0) goto done;
     result = copy_packets(input, from, to, report);
     if (result < 0) goto done;
     report->stage = "mux-trailer";
-    result = av_write_trailer(to);
-    if (result < 0) goto done;
-    avio_flush(write_io);
-    if (write_io->error < 0) result = write_io->error;
-    if (result == 0 && (output->size <= 0 || fstat(output->fd, &info) != 0 || info.st_size != output->size))
-        result = AVERROR(EIO);
+    result = finish_mp4(to, output);
 
 done:
     avformat_close_input(&from);
@@ -256,4 +263,115 @@ JNIEXPORT jstring JNICALL Java_org_diemobile_RecoveryDecodeEngine_remuxMp4Fd(
             result < 0 ? report.stage : report.issue ? "read-packet" : "", diagnostic, message,
             BYTE_LIMIT, BYTE_LIMIT, PACKET_LIMIT, PACKET_BYTES, DEADLINE_MS);
     return n >= 0 && (size_t)n < sizeof(json) ? (*env)->NewStringUTF(env, json) : NULL;
+}
+
+static int read_exact(Input *input, uint8_t *data, int bytes) {
+    while (bytes > 0) {
+        int n = read_range(input, data, bytes);
+        if (n < 0) return n;
+        data += n;
+        bytes -= n;
+    }
+    return 0;
+}
+
+// Only the supplied Annex B SPS/PPS prefix goes into the MP4 configuration.
+static bool parameter_prefix(const uint8_t *data, int size) {
+    bool sps = false, pps = false;
+    int at = 0;
+    while (at + 5 < size) {
+        if (data[at] || data[at+1] || data[at+2] || data[at+3] != 1) return false;
+        int type = data[at+4] & 31;
+        if (type == 7 && !pps) sps = true;
+        else if (type == 8 && sps) pps = true;
+        else return false;
+        at += 5;
+        while (at + 3 < size && (data[at] || data[at+1] || data[at+2] || data[at+3] != 1)) at++;
+        if (at + 3 >= size) return pps;
+    }
+    return false;
+}
+
+int write_timed_avc(Input *input, int fd, AvcTimeline *map, int width, int height, int count) {
+    map->stage = "output";
+    struct stat info;
+    if (fstat(input->fd, &info) != 0 || info.st_size != input->size || check_output(fd, &info) < 0)
+        return AVERROR(EINVAL);
+    map->stage = "frame-rate";
+    if (map->rate.num <= 0 || map->rate.den <= 0 || map->rate.num > 1000000
+            || map->rate.num < map->rate.den || map->rate.num > 240LL * map->rate.den)
+        return AVERROR(EINVAL);
+    map->stage = "configuration";
+    if (map->prefix < 12 || map->prefix > 66560 || map->prefix >= map->packets[0].bytes)
+        return AVERROR(EINVAL);
+
+    Output output = {.fd = fd, .input = input};
+    AVIOContext *io = NULL;
+    AVFormatContext *to = NULL;
+    AVPacket *packet = NULL;
+    int result = avformat_alloc_output_context2(&to, NULL, "mp4", NULL);
+    if (result < 0) goto done;
+    result = AVERROR(ENOMEM);
+    AVStream *stream = avformat_new_stream(to, NULL);
+    if (!stream) goto done;
+    AVRational tick = av_inv_q(map->rate);
+    stream->time_base = tick;
+    stream->avg_frame_rate = map->rate;
+    AVCodecParameters *codec = stream->codecpar;
+    codec->codec_type = AVMEDIA_TYPE_VIDEO;
+    codec->codec_id = AV_CODEC_ID_H264;
+    codec->width = width;
+    codec->height = height;
+    codec->sample_aspect_ratio = stream->sample_aspect_ratio = map->aspect;
+    codec->extradata_size = map->prefix;
+    codec->extradata = av_mallocz(map->prefix + AV_INPUT_BUFFER_PADDING_SIZE);
+    packet = av_packet_alloc();
+    if (!codec->extradata || !packet) goto done;
+
+    // The strict decoder accounted for the entire input. Read the same bytes
+    // again under the original deadline and read budget, in decode order.
+    input->position = 0;
+    result = read_exact(input, codec->extradata, map->prefix);
+    if (result < 0) goto done;
+    if (!parameter_prefix(codec->extradata, map->prefix)) {
+        result = AVERROR_INVALIDDATA;
+        goto done;
+    }
+    map->stage = "mux-header";
+    result = begin_mp4(to, &output, &io);
+    if (result < 0) goto done;
+    map->stage = "write-packet";
+    for (int i = 0; i < count; i++) {
+        AvcPacket sample = map->packets[i];
+        int bytes = sample.bytes - (i == 0 ? map->prefix : 0);
+        if (sample.display < 0 || bytes < 5) {
+            result = AVERROR_INVALIDDATA;
+            goto done;
+        }
+        result = av_new_packet(packet, bytes);
+        if (result < 0) goto done;
+        result = read_exact(input, packet->data, bytes);
+        if (result < 0) goto done;
+        if (packet->data[0] || packet->data[1] || packet->data[2] || packet->data[3] != 1) {
+            result = AVERROR_INVALIDDATA;
+            goto done;
+        }
+        // Keep PTS >= DTS for every packet. MP4 edit lists shift the decode
+        // preroll so that the first displayed picture is at time zero.
+        packet->dts = i - map->delay;
+        packet->pts = sample.display;
+        packet->duration = 1;
+        if (sample.key) packet->flags |= AV_PKT_FLAG_KEY;
+        av_packet_rescale_ts(packet, tick, stream->time_base);
+        result = av_interleaved_write_frame(to, packet);
+        if (result < 0) goto done;
+    }
+    map->stage = "mux-trailer";
+    result = finish_mp4(to, &output);
+    if (result == 0 && !output.error && !input->error) map->output_bytes = output.size;
+done:
+    av_packet_free(&packet);
+    avformat_free_context(to);
+    free_io(&io);
+    return output.error ? output.error : input->error ? input->error : result;
 }

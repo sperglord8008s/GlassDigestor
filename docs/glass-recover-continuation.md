@@ -40,6 +40,20 @@ and [capability matrix](glass-recover-capabilities.md) define the remaining work
   anchor. The bounded worker writes an Annex B derivative to a separate
   descriptor. The ZIP pairs it with the source offsets, reference configuration
   hash and strict FFmpeg decode observation.
+- **Search for H.264 across gaps** uses `AvcSliceCarve` to search for IDR and
+  subsequent AVC slices with four-byte lengths. Each new span starts at a first
+  macroblock of zero. The worker checks PPS identity and rejects illegal escape
+  sequences. The scan covers up to 64 MiB with at most 96,000 probes, 128 MiB
+  of full-unit checks, 24,000 units of up to 4 MiB each and 4,096 spans.
+  Skipped bytes remain unclassified. The report separates them from unsearched
+  bytes when the budget expires. Spans describe the raw Annex B derivative,
+  where four-byte lengths become four-byte start codes.
+- Both reference AVC modes use `RecoveryAvcExport` to stage raw video, the
+  provenance report and, when available, `estimated-timing.mp4`. The worker
+  tracks display order during strict decoding. `recovery-remux.c` writes
+  fresh sample tables at a constant rate from the decoder or a user override.
+  The export reports timing failure separately from decoding. This timeline
+  closes gaps and provides no original audio or timestamps.
 - `FragmentCarve` finds `moof` anchors without relying on the top-level box
   chain. The scanner validates `tfhd` and `trun` addressing and sample extents.
   It records up to 256 accepted pairs from a 64 MiB range and reports scan
@@ -79,8 +93,10 @@ window focus. API 26 passed.
 
 ## Next implementation order
 
-1. Extend missing-sample-table recovery to interleaved tracks and recoverable
-   timing. Audit the remaining Untrunc licensing and internal ABI surface
+1. Recover AAC sample boundaries alongside the new interleaved AVC search.
+   Preserve surviving timing metadata, support alternative timelines and
+   isolate damaged groups of pictures so later IDRs can decode independently.
+   Audit the remaining Untrunc licensing and internal ABI surface
    before packaging it. Compare repaired outputs with independent decode
    oracles.
 2. Extend resumable trials to the native decode and repair strategies. Hash
@@ -110,8 +126,10 @@ step passed independently in this workspace.
 
 The existing MPV source lock includes FFmpeg
 `094a2f8a2a5e7fa64736e067de224ce28fdf5979`. The existing runtime uses
-`--enable-gpl --enable-version3`. The strict recovery decoder uses that exact
-source for its public headers and the packaged libav libraries on Android.
+`--enable-gpl --enable-version3`. The player enables the MOV muxer and omits the MP4 muxer. Recovery now
+builds its own restricted static libraries from that pinned source for Android
+and host JNI. The build checks component availability and hides FFmpeg symbols
+from the dynamically loaded player libraries.
 The adapter restricts demuxing, source reads and secondary protocol access.
 See [MPV source and runtime notes](../media-engine/README.md).
 

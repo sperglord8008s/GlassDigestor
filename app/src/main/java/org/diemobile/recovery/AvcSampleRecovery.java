@@ -12,7 +12,7 @@ import java.util.function.BooleanSupplier;
 /** Rewraps a contiguous run of length-prefixed AVC units as an Annex B derivative. */
 public final class AvcSampleRecovery {
     public static final long MAX_BYTES = 64L * 1024 * 1024;
-    private static final int MAX_NAL_BYTES = 4 * 1024 * 1024, MAX_UNITS = 24000;
+    public static final int MAX_NAL_BYTES = 4 * 1024 * 1024, MAX_UNITS = 24000;
 
     public enum Stop {
         RANGE_END, TRUNCATED_UNIT, INVALID_UNIT, NEEDS_IDR, CONFIGURATION_MISMATCH, LIMIT, INTERRUPTED
@@ -37,18 +37,8 @@ public final class AvcSampleRecovery {
 
     public static Report recover(FileChannel source, long offset, long length, AvcReference reference,
             OutputStream output, BooleanSupplier cancelled) throws IOException {
-        long size = source.size();
-        if (offset < 0 || offset > size || length <= 0 || length > size - offset || length > MAX_BYTES)
-            throw new IllegalArgumentException("AVC payload range exceeds its limits");
-        int prefix = 0;
-        for (byte[][] sets : new byte[][][]{reference.sps, reference.pps}) {
-            for (byte[] parameter : sets) {
-                if (parameter == null) continue;
-                output.write(AvcReference.START_CODE);
-                output.write(parameter);
-                prefix += 4 + parameter.length;
-            }
-        }
+        checkRange(source, offset, length);
+        int prefix = writePrefix(reference, output);
         long position = offset, end = offset + length, written = prefix;
         int units = 0, idrs = 0;
         Stop stop = Stop.RANGE_END;
@@ -70,25 +60,8 @@ public final class AvcSampleRecovery {
             int header = probe[0] & 255, type = header & 31;
             if ((header & 128) != 0) { stop = Stop.INVALID_UNIT; break; }
             if (type == 1 || type == 5) {
-                int first, slice, pps;
-                try {
-                    AvcReference.Bits bits = new AvcReference.Bits(probe, 1);
-                    first = bits.ue();
-                    slice = bits.ue();
-                    pps = bits.ue();
-                } catch (IOException malformed) {
-                    stop = Stop.INVALID_UNIT;
-                    break;
-                }
-                if (slice > 9 || (type == 5 && ((header & 96) == 0 || slice % 5 != 2))) {
-                    stop = Stop.INVALID_UNIT;
-                    break;
-                }
-                if (pps >= reference.pps.length || reference.pps[pps] == null) {
-                    stop = Stop.CONFIGURATION_MISMATCH;
-                    break;
-                }
-                if (idrs == 0 && (type != 5 || first != 0)) { stop = Stop.NEEDS_IDR; break; }
+                Stop issue = checkSlice(probe, reference, idrs == 0, false);
+                if (issue != null) { stop = issue; break; }
                 if (type == 5) idrs++;
             } else if (type == 7 || type == 8) {
                 if (!matchesParameter(source, nal, bytes, type == 7 ? reference.sps : reference.pps)) {
@@ -106,6 +79,42 @@ public final class AvcSampleRecovery {
             units++;
         }
         return new Report(position, written, units, idrs, prefix, stop);
+    }
+
+    static void checkRange(FileChannel source, long offset, long length) throws IOException {
+        long size = source.size();
+        if (offset < 0 || offset > size || length <= 0 || length > size - offset || length > MAX_BYTES)
+            throw new IllegalArgumentException("AVC payload range exceeds its limits");
+    }
+
+    static int writePrefix(AvcReference reference, OutputStream output) throws IOException {
+        int prefix = 0;
+        for (byte[][] sets : new byte[][][]{reference.sps, reference.pps}) {
+            for (byte[] parameter : sets) {
+                if (parameter == null) continue;
+                output.write(AvcReference.START_CODE);
+                output.write(parameter);
+                prefix += 4 + parameter.length;
+            }
+        }
+        return prefix;
+    }
+
+    /** Caller has already checked forbidden_zero_bit and the type (1 or 5). */
+    static Stop checkSlice(byte[] probe, AvcReference reference, boolean needsIdr, boolean afterGap) {
+        int header = probe[0] & 255, type = header & 31;
+        try {
+            AvcReference.Bits bits = new AvcReference.Bits(probe, 1);
+            int first = bits.ue(), slice = bits.ue(), pps = bits.ue();
+            if (slice > 9 || (type == 5 && ((header & 96) == 0 || slice % 5 != 2))
+                    || (afterGap && first != 0)) return Stop.INVALID_UNIT;
+            if (pps >= reference.pps.length || reference.pps[pps] == null)
+                return Stop.CONFIGURATION_MISMATCH;
+            if (needsIdr && (type != 5 || first != 0)) return Stop.NEEDS_IDR;
+            return null;
+        } catch (IOException malformed) {
+            return Stop.INVALID_UNIT;
+        }
     }
 
     private static boolean matchesParameter(FileChannel input, long offset, long size, byte[][] sets)

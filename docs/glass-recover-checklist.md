@@ -41,6 +41,12 @@ records the supported scope and validation boundaries.
 - [x] Recover a contiguous length-prefixed H.264 run from a missing-`moov`
   payload using a reference AVC configuration. Record the original range,
   inserted configuration and strict decode outcome.
+- [x] Search for four-byte length-prefixed AVC slices across interleaved tracks
+  or unknown bytes. Keep the physical spans and skipped byte counts.
+- [x] Rebuild a video-only MP4 from strictly decoded H.264 using decoder display
+  order, an estimated constant frame rate and an optional user override.
+- [ ] Recover AAC sample boundaries alongside AVC and measure A/V continuity.
+  Preserve surviving timing tables and distinguish them from estimated times.
 - [x] Reuse PhotoRec/Binwalk carving and gallery/export through Gallerize.
 - [ ] Audit and pin FFmpeg and Untrunc source, component license terms and build flags.
 - [ ] Integrate isolated libav* decode/remux and Untrunc repair.

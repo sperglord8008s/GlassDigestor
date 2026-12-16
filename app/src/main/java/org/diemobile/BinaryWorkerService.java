@@ -71,7 +71,8 @@ public final class BinaryWorkerService extends Service {
                                         return true;
                                     }
                                     String engine = data.getString("engine", "binwalk");
-                                    boolean remux = engine.equals(RecoveryDecodeEngine.REMUX_WORKER);
+                                    boolean remux = engine.equals(RecoveryDecodeEngine.REMUX_WORKER)
+                                            || engine.equals(RecoveryDecodeEngine.TIMED_AVC_WORKER);
                                     boolean avcPayload = engine.equals(RecoveryProbe.AVC_PAYLOAD_WORKER);
                                     if ((remux || avcPayload) && !isReportPipe(output)) {
                                         close(input);
@@ -106,6 +107,7 @@ public final class BinaryWorkerService extends Service {
                                                                     : null;
                                     boolean archive = engine.equals("archive");
                                     int member = data.getInt("member", -1);
+                                    int fpsOverride = data.getInt("fpsOverride", 0);
                                     boolean expectsPayload = remux || avcPayload || (archive && member >= 0);
                                     if (rejection == null && (expectsPayload != (payload != null)
                                             || avcPayload != (reference != null) || (archive && member < -1)))
@@ -134,7 +136,7 @@ public final class BinaryWorkerService extends Service {
                                                 engine,
                                                 offset,
                                                 length,
-                                                member,
+                                                member, fpsOverride,
                                                 requestLimits,
                                                 rejection);
                                     else {
@@ -152,7 +154,7 @@ public final class BinaryWorkerService extends Service {
                                                                 engine,
                                                                 offset,
                                                                 length,
-                                                                member,
+                                                                member, fpsOverride,
                                                                 requestLimits,
                                                                 null));
                                     }
@@ -169,7 +171,7 @@ public final class BinaryWorkerService extends Service {
             String engine,
             long offset,
             long length,
-            int member,
+            int member, int fpsOverride,
             AnalysisTimeLimits.Request limits,
             String rejection) {
         try (ParcelFileDescriptor source = input;
@@ -194,7 +196,15 @@ public final class BinaryWorkerService extends Service {
                                             length,
                                             member);
                 } else if (engine.equals(RecoveryProbe.AVC_PAYLOAD_WORKER)) {
-                    result = recoverAvcPayload(source, referenceFd, destination, offset, length);
+                    if (member != 0 && member != 1) throw new IOException("Invalid AVC recovery mode");
+                    result = recoverAvcPayload(source, referenceFd, destination, offset, length, member == 1);
+                } else if (engine.equals(RecoveryDecodeEngine.TIMED_AVC_WORKER)) {
+                    if (offset != 0 || source.getStatSize() != length)
+                        throw new IOException("Timed AVC input must be a complete private derivative");
+                    if (!RecoveryDecodeEngine.AVAILABLE)
+                        throw new IOException("FFmpeg AVC rebuild unavailable: " + RecoveryDecodeEngine.ERROR);
+                    result = RecoveryDecodeEngine.timedAvcFd(source.getFd(), destination.getFd(), length,
+                            member, fpsOverride);
                 } else if (engine.equals(RecoveryDecodeEngine.REMUX_WORKER)) {
                     if (!RecoveryDecodeEngine.AVAILABLE)
                         throw new IOException("FFmpeg MP4 rebuild unavailable: " + RecoveryDecodeEngine.ERROR);
@@ -314,7 +324,7 @@ public final class BinaryWorkerService extends Service {
     }
 
     private static String recoverAvcPayload(ParcelFileDescriptor source, ParcelFileDescriptor reference,
-            ParcelFileDescriptor destination, long offset, long length) throws Exception {
+            ParcelFileDescriptor destination, long offset, long length, boolean search) throws Exception {
         FileDescriptor output = destination.getFileDescriptor();
         StructStat sourceInfo = regularInput(source), referenceInfo = regularInput(reference);
         StructStat outputInfo = Os.fstat(output);
@@ -330,7 +340,7 @@ public final class BinaryWorkerService extends Service {
                 ParcelFileDescriptor.AutoCloseInputStream ref = new ParcelFileDescriptor.AutoCloseInputStream(
                         ParcelFileDescriptor.dup(reference.getFileDescriptor()));
                 OutputStream sink = new ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.dup(output))) {
-            return RecoveryProbe.avcPayload(input.getChannel(), ref.getChannel(), sink, offset, length,
+            return RecoveryProbe.avcPayload(input.getChannel(), ref.getChannel(), sink, offset, length, search,
                     () -> SystemClock.elapsedRealtime() >= deadline);
         }
     }

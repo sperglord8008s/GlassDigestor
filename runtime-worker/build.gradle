@@ -7,6 +7,7 @@ def identity = new groovy.json.JsonSlurper().parseText(providers.exec {
 // Each module owns its packaged outputs, including archive notices consumed as assets.
 def runtimeArchiveJni = layout.buildDirectory.dir('generated-archive-jni')
 def runtimeArchiveAssets = layout.buildDirectory.dir('generated-archive-assets')
+def runtimeRecoveryJni = layout.buildDirectory.dir('generated-recovery-jni')
 def runtimePhotoRecJni = layout.buildDirectory.dir('generated-photorec-jni')
 // Copy exact production files into an isolated source root; javac must not implicitly
 // discover unrelated UI/parser classes through the application's complete source path.
@@ -45,7 +46,7 @@ def stageWorkerNotices = tasks.register('stageWorkerNotices', Sync) {
     from(rootProject.file('app/src/main/assets')) {
         include 'notices/DiE-Android-LICENSE.txt', 'notices/rhash-md4-1.4.5.txt',
                 'notices/android-resources-32.5.1.txt', 'notices/dex-dependencies.txt',
-                'notices/photorec-7.2.txt', 'notices/photorec-source-headers.txt'
+                'notices/mpv-runtime.txt', 'notices/photorec-7.2.txt', 'notices/photorec-source-headers.txt'
     }
     into layout.buildDirectory.dir('runtime-notices')
 }
@@ -73,6 +74,7 @@ android {
         res.srcDir layout.buildDirectory.dir('shared-text-resources')
         jniLibs.srcDir runtimeArchiveJni
         jniLibs.srcDir runtimePhotoRecJni
+        jniLibs.srcDir runtimeRecoveryJni
         assets.srcDir runtimeArchiveAssets
         assets.srcDir layout.buildDirectory.dir('runtime-notices')
         assets.srcDir layout.buildDirectory.dir('generated-runtime-assets')
@@ -106,6 +108,15 @@ def buildRuntimePhotoRec = tasks.register('buildRuntimePhotoRec', Exec) {
             'scripts/fetch-photorec.sh', 'scripts/prepare-photorec.py', 'scripts/photorec-notices.py'))
     outputs.file(runtimePhotoRecJni.map { it.file('x86_64/libdiephotorec.so') })
 }
+def buildRuntimeRecovery = tasks.register('buildRuntimeRecovery', Exec) {
+    workingDir rootProject.projectDir
+    commandLine 'bash', rootProject.file('scripts/build-recovery-decode.sh').absolutePath, 'runtime'
+    environment 'ANDROID_HOME', android.sdkDirectory.absolutePath
+    if (gradle.startParameter.offline) environment 'DIE_OFFLINE', 'true'
+    inputs.files(rootProject.fileTree('media-engine') { include 'recovery-*.c', 'recovery-*.h', 'source-lock.json' })
+    inputs.files(rootProject.files('scripts/build-recovery-decode.sh', 'scripts/fetch-mpv-sources.py'))
+    outputs.file(runtimeRecoveryJni.map { it.file('x86_64/libdierecovery.so') })
+}
 def generateRuntimeMediaFixture = tasks.register('generateRuntimeMediaFixture', Exec) {
     workingDir rootProject.projectDir
     commandLine 'python3', rootProject.file('tests/fixtures/media/generate-preview.py').absolutePath,
@@ -114,5 +125,5 @@ def generateRuntimeMediaFixture = tasks.register('generateRuntimeMediaFixture', 
     outputs.dir layout.buildDirectory.dir('generated-runtime-assets/test-fixtures')
 }
 tasks.named('preBuild').configure {
-    dependsOn buildRuntimeArchive, buildRuntimePhotoRec, stageWorkerSources, stageTextActionResources, stageWorkerNotices, generateRuntimeMediaFixture
+    dependsOn buildRuntimeArchive, buildRuntimePhotoRec, buildRuntimeRecovery, stageWorkerSources, stageTextActionResources, stageWorkerNotices, generateRuntimeMediaFixture
 }

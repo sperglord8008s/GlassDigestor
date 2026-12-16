@@ -97,9 +97,14 @@ def verify(sdk):
         text_resources[name] = sha256(staged)
     with zipfile.ZipFile(target) as archive:
         native = [name for name in archive.namelist() if name.endswith(".so")]
-        assert set(native) == {"lib/x86_64/libdiearchive.so", "lib/x86_64/libdiehash.so", "lib/x86_64/libdiephotorec.so"}, native
+        assert set(native) == {"lib/x86_64/libdiearchive.so", "lib/x86_64/libdiehash.so", "lib/x86_64/libdiephotorec.so",
+                               "lib/x86_64/libdierecovery.so"}, native
         for name in native:
             data = archive.read(name)
+            if name.endswith("libdierecovery.so"):
+                assert b"MP4 (MPEG-4 Part 14)" in data
+                assert b"Java_org_diemobile_RecoveryDecodeEngine_timedAvcFd" in data
+                packaged_recovery_sha256 = hashlib.sha256(data).hexdigest()
             if name.endswith("libdiephotorec.so"):
                 built = ROOT / "runtime-worker/build/generated-photorec-jni/x86_64/libdiephotorec.so"
                 strip = sdk / "ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
@@ -111,7 +116,7 @@ def verify(sdk):
             assert data[:6] == b"\x7fELF\x02\x01" and int.from_bytes(data[18:20], "little") == 62
         for name in ["DiE-Android-LICENSE.txt", "rhash-md4-1.4.5.txt",
                      "android-resources-32.5.1.txt", "dex-dependencies.txt",
-                     "photorec-7.2.txt", "photorec-source-headers.txt"]:
+                     "mpv-runtime.txt", "photorec-7.2.txt", "photorec-source-headers.txt"]:
             assert archive.read("assets/notices/" + name) == (
                 ROOT / "app/src/main/assets/notices" / name
             ).read_bytes()
@@ -147,6 +152,10 @@ def verify(sdk):
         "textActionTestActivitySha256": sha256(
             ROOT / "runtime-worker/src/main/java/org/diemobile/TextActionRuntimeActivity.java"
         ),
+        "nativeRecoveryPackagedSha256": packaged_recovery_sha256,
+        "nativeRecoverySources": {name: sha256(ROOT / name) for name in [
+            "media-engine/recovery-avio.h", "media-engine/recovery-decode.c", "media-engine/recovery-remux.c",
+            "media-engine/source-lock.json", "scripts/build-recovery-decode.sh", "scripts/fetch-mpv-sources.py"]},
         "nativePhotoRecSources": {name: sha256(ROOT / name) for name in native_pdf_inputs},
         "nativePhotoRecX86Sha256": sha256(ROOT / "runtime-worker/build/generated-photorec-jni/x86_64/libdiephotorec.so"),
         "nativePhotoRecPackagedSha256": packaged_pdf_sha256,

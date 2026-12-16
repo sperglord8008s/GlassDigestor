@@ -57,7 +57,7 @@ Host builds use the hash-pinned retained client/stream headers in `include/mpv`;
 
 ## Glass Recover software decode
 
-The [recovery adapter](recovery-decode.c) uses public libavformat, libavcodec and libavutil headers from the same pinned FFmpeg revision. Android links to the existing three shared libraries from the official ARM64 runtime. The adapter checks their runtime versions against the headers. The source archive and original GPL-3.0-or-later FFmpeg build terms are already covered by the MPV source bundle and notice. The checked-in recovery adapter is GPL-3.0-only.
+The [recovery adapter](recovery-decode.c) uses public libavformat, libavcodec and libavutil headers from the same pinned FFmpeg revision. The player runtime includes a MOV muxer but omits the MP4 muxer. Host, Android ARM64 and the x86_64 worker laboratory now link private static libav libraries into `libdierecovery.so`. The build enables GPL and version 3, disables networking and automatic dependencies, selects the MP4 muxer and checks the configured components. Archive symbols stay local. The adapter checks the runtime versions against the headers. The source archive and original GPL-3.0-or-later FFmpeg build terms are already covered by the MPV source bundle and notice. The checked-in recovery adapter is GPL-3.0-only.
 
 The isolated worker accepts an owned read-only regular-file descriptor, a physical byte range and an explicit AAC/ADTS or H.264 Annex B decoder. Custom positional AVIO restricts reads and seeks to that range and leaves the caller's descriptor position unchanged. The adapter blocks secondary opens and supplies an empty protocol allowlist. It selects one software decoder, enables strict error recognition and counts only frames returned without decoder corruption flags. It records coverage, the first reported dimensions or audio layout, layout changes and the first error. Partial reports retain counts before the failure. The output contains counts and metadata. The raw extraction action remains available separately.
 
@@ -77,3 +77,27 @@ The [MP4 rebuild adapter](recovery-remux.c) shares the bounded input AVIO with t
 Android opens the destination as a separate empty private write-only regular file and reserves a pipe for the report. Native positional writes check the descriptor identity and bound file growth. The operation permits a 256 MiB input range, 512 MiB cumulative reads, a 256 MiB output, 100,000 packets of up to 16 MiB each, eight tracks and a 20-second cooperative deadline. The report includes copied packet counts and declared short tracks when known. A complete result covers the packets reported by the demuxer. Container metadata such as chapters and arbitrary tags are outside this packet-copy contract.
 
 The host JNI check compares ordinary and fragmented H.264/AAC MP4 against the independent `ffprobe` packet hashes and timestamp records. It also decodes the rebuilt video and a prefix from a physically bounded truncated input. This tool requires readable `moov` metadata. The fragment-carving and reference-initialization actions cover separate damage patterns.
+
+## Estimated MP4 timing for recovered AVC
+
+The decoder marks each demuxed Annex B packet with its decode ordinal.
+Each returned picture supplies that ordinal through `AVFrame.pts`, including
+pictures drained at EOF. Only a complete strict decode with a key packet
+first, stable geometry and one progressive, unrepeated picture per packet
+can produce a timed derivative. The decoder records each packet's display
+ordinal and the minimum decode lead that keeps every composition offset
+nonnegative. The writer rereads the private input under the same 128 MiB
+read budget and 20-second deadline, transfers the SPS/PPS prefix into MP4
+configuration and remuxes encoded packets without re-encoding.
+
+The reference SPS supplies a nominal rate through the decoder. Supported
+rates are 1–240 fps with a reduced numerator up to 1,000,000. An explicit
+whole-number override replaces the nominal rate. Gaps close up in this
+constant-rate timeline. The report records the source of the rate, its
+numerator and denominator, reordering and any failure. The ZIP can retain
+raw video when timing or muxing fails.
+
+`scripts/test-recovery-decode.sh` removes movie metadata from three generated
+H.264/AAC recordings and uses separate reference clips. Independent FFmpeg
+and ffprobe checks compare decoded frame hashes and presentation timestamps
+with the original, including B-frames, multiple slices and 30000/1001 fps.

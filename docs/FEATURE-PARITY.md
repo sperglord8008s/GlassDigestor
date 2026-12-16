@@ -166,6 +166,13 @@ The reference-assisted AVC action can recover a contiguous H.264 run even
 when the damaged MP4 has lost its movie box. It records the inserted parameter
 sets, exact source span and strict decode outcome with its Annex B derivative.
 
+Four-byte length-prefixed H.264 slices can also be found across audio chunks
+and damaged bytes. The ZIP includes a silent MP4 if the strict decoder can
+establish a one-to-one packet and picture order and a constant rate is available.
+Host fixtures recovered 138 matching decoded frames and presentation times
+across three controlled recordings. Timings are estimates. Original audio,
+variable frame timing, false matches and missing pictures remain open issues.
+
 See the [implementation checklist](glass-recover-checklist.md),
 [capability matrix](glass-recover-capabilities.md) and
 [continuation](glass-recover-continuation.md) for the dedicated feature branch.

@@ -25,6 +25,7 @@ typedef struct {
     int packets, frames, width, height, sample_rate, channels;
     int64_t packet_bytes, samples;
     bool layout_changed;
+    AvcTimeline *timeline;
 } DecodeReport;
 
 static enum AVPixelFormat software_format(AVCodecContext *decoder, const enum AVPixelFormat *formats) {
@@ -55,6 +56,28 @@ static int drain(AVCodecContext *decoder, AVFrame *frame, Input *input, DecodeRe
                 || frame->sample_rate != report->sample_rate
                 || frame->ch_layout.nb_channels != report->channels) {
             report->layout_changed = true;
+        }
+        AvcTimeline *map = report->timeline;
+        if (map && !map->error) {
+            // Propagate a packet ordinal via pts. The decoder emits pictures in
+            // display order, including delayed pictures during the final drain.
+            if (frame->pts < 0 || frame->pts >= report->packets
+                    || map->packets[frame->pts].display != -1 || report->layout_changed
+                    || (frame->flags & AV_FRAME_FLAG_INTERLACED) || frame->repeat_pict) {
+                map->error = AVERROR_INVALIDDATA;
+            } else {
+                int index = (int)frame->pts;
+                map->packets[index].display = report->frames;
+                if (index != report->frames) map->reordered++;
+                if (index - report->frames > map->delay) map->delay = index - report->frames;
+                if (report->frames == 0) {
+                    map->aspect = frame->sample_aspect_ratio;
+                    map->rate = map->fps_override ? (AVRational){map->fps_override, 1} : decoder->framerate;
+                } else if (!map->fps_override && av_cmp_q(map->rate, decoder->framerate) != 0) {
+                    map->stage = "frame-rate";
+                    map->error = AVERROR_INVALIDDATA;
+                }
+            }
         }
         report->frames++;
         report->samples += frame->nb_samples;
@@ -114,6 +137,13 @@ static int decode(Input *input, DecodeReport *report, bool audio) {
             result = AVERROR(EFBIG);
             goto done;
         }
+        if (report->timeline) {
+            report->timeline->packets[report->packets] = (AvcPacket){
+                .bytes = packet->size, .display = -1, .key = (packet->flags & AV_PKT_FLAG_KEY) != 0
+            };
+            packet->pts = report->packets;
+            packet->dts = AV_NOPTS_VALUE;
+        }
         report->packets++;
         report->packet_bytes += packet->size;
         report->stage = "decode-packet";
@@ -144,21 +174,51 @@ done:
     return input->error ? input->error : result;
 }
 
-JNIEXPORT jstring JNICALL Java_org_diemobile_RecoveryDecodeEngine_decodeFd(
-        JNIEnv *env, jclass type, jint fd, jlong offset, jlong bytes, jboolean audio) {
-    (void)type;
+static jstring run_decode(JNIEnv *env, int fd, int64_t offset, int64_t bytes, bool audio,
+                          int output, AvcTimeline *map) {
     Input input = {.fd = fd, .start = offset, .size = bytes};
-    DecodeReport report = {0};
+    DecodeReport report = {.timeline = map};
+    if (map) {
+        map->packets = av_calloc(PACKET_LIMIT, sizeof(AvcPacket));
+        if (!map->packets) return NULL;
+        map->stage = "picture-order";
+    }
     // FFmpeg diagnostics are reduced to a bounded stage and error below. This worker
     // serializes native calls, and the prior runtime log level is restored.
     int log_level = av_log_get_level();
     av_log_set_level(AV_LOG_QUIET);
     int error = decode(&input, &report, audio);
+    if (map) {
+        if (error != 0) {
+            map->stage = "strict-decode";
+            map->error = error;
+        } else if (!map->error) {
+            if (report.frames != report.packets || !map->packets[0].key)
+                map->error = AVERROR_INVALIDDATA;
+            else
+                map->error = write_timed_avc(&input, output, map, report.width, report.height, report.packets);
+        }
+        av_freep(&map->packets);
+    }
     av_log_set_level(log_level);
 
     char message[AV_ERROR_MAX_STRING_SIZE];
     describe_error(error, message);
-    char json[2048];
+    char timing[768] = "";
+    if (map) {
+        char issue[AV_ERROR_MAX_STRING_SIZE];
+        describe_error(map->error, issue);
+        int count = snprintf(timing, sizeof(timing),
+                ",\"timedMp4\":{\"ok\":%s,\"strategy\":\"estimated-constant-frame-rate\","
+                "\"rateSource\":\"%s\",\"fpsNumerator\":%d,\"fpsDenominator\":%d,"
+                "\"fpsOverride\":%d,\"decodeLeadFrames\":%d,\"reorderedPackets\":%d,"
+                "\"outputBytes\":%" PRId64 ",\"failureStage\":\"%s\",\"avError\":%d,\"error\":\"%s\"}",
+                map->error ? "false" : "true", map->fps_override ? "manual" : "avc-sps",
+                map->rate.num, map->rate.den, map->fps_override, map->delay, map->reordered,
+                map->output_bytes, map->error ? map->stage : "", map->error, issue);
+        if (count < 0 || (size_t)count >= sizeof(timing)) return NULL;
+    }
+    char json[2560];
     int n = snprintf(json, sizeof(json),
             "{\"ok\":%s,\"decodeStatus\":\"%s\",\"decoder\":\"%s\","
             "\"libavcodecVersion\":%u,\"sourceOffset\":%" PRId64 ",\"sourceBytes\":%" PRId64 ","
@@ -167,12 +227,25 @@ JNIEXPORT jstring JNICALL Java_org_diemobile_RecoveryDecodeEngine_decodeFd(
             "\"initialChannelCount\":%d,\"initialWidth\":%d,\"initialHeight\":%d,\"layoutChanged\":%s,"
             "\"limits\":{\"inputBytes\":%d,\"readBytes\":%d,\"packetBytes\":%d,\"packets\":%d,"
             "\"frames\":%d,\"pixelsPerFrame\":%d,\"deadlineMs\":%d},"
-            "\"failureStage\":\"%s\",\"avError\":%d,\"error\":\"%s\"}",
+            "\"failureStage\":\"%s\",\"avError\":%d,\"error\":\"%s\"%s}",
             error == 0 ? "true" : "false", error == 0 ? "complete" : report.frames ? "partial" : "failed",
             audio ? "aac" : "h264", avcodec_version(), input.start, input.size,
             input.read_bytes, report.packet_bytes, report.packets, report.frames, report.samples,
             report.sample_rate, report.channels, report.width, report.height,
             report.layout_changed ? "true" : "false", INPUT_LIMIT, READ_LIMIT, PACKET_SIZE_LIMIT,
-            PACKET_LIMIT, FRAME_LIMIT, PIXEL_LIMIT, DEADLINE_MS, error == 0 ? "" : report.stage, error, message);
+            PACKET_LIMIT, FRAME_LIMIT, PIXEL_LIMIT, DEADLINE_MS, error == 0 ? "" : report.stage, error, message, timing);
     return n >= 0 && (size_t)n < sizeof(json) ? (*env)->NewStringUTF(env, json) : NULL;
+}
+
+JNIEXPORT jstring JNICALL Java_org_diemobile_RecoveryDecodeEngine_decodeFd(
+        JNIEnv *env, jclass type, jint fd, jlong offset, jlong bytes, jboolean audio) {
+    (void)type;
+    return run_decode(env, fd, offset, bytes, audio, -1, NULL);
+}
+
+JNIEXPORT jstring JNICALL Java_org_diemobile_RecoveryDecodeEngine_timedAvcFd(
+        JNIEnv *env, jclass type, jint fd, jint output, jlong bytes, jint prefix, jint fps_override) {
+    (void)type;
+    AvcTimeline map = {.prefix = prefix, .fps_override = fps_override};
+    return run_decode(env, fd, 0, bytes, false, output, &map);
 }
